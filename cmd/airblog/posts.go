@@ -192,17 +192,27 @@ func (a *app) listPosts(ctx context.Context, page int, filter postFilter) ([]pos
 }
 
 func (a *app) savePost(ctx context.Context, input postInput) (post, error) {
+	return a.savePostWithFiles(ctx, input, nil, nil)
+}
+
+func (a *app) savePostWithFiles(ctx context.Context, input postInput, add, remove []string) (post, error) {
 	now := a.now()
 	input, published, err := preparePost(input, now)
 	if err != nil {
 		return post{}, err
 	}
+	// A failed edit or revision conflict must leave downloads exactly as they were.
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return post{}, err
+	}
+	defer tx.Rollback()
 	var row *sql.Row
 	if input.ID == 0 {
-		row = a.db.QueryRowContext(ctx, `INSERT INTO posts (title, slug, markdown, publish_at, updated_at)
+		row = tx.QueryRowContext(ctx, `INSERT INTO posts (title, slug, markdown, publish_at, updated_at)
 			VALUES (?, ?, ?, ?, ?) RETURNING `+postColumns, input.Title, input.Slug, input.Markdown, published, now.Unix())
 	} else {
-		row = a.db.QueryRowContext(ctx, `UPDATE posts SET title = ?, slug = ?, markdown = ?,
+		row = tx.QueryRowContext(ctx, `UPDATE posts SET title = ?, slug = ?, markdown = ?,
 			publish_at = CASE WHEN ? = 'keep' THEN publish_at WHEN ? = 'publish' AND publish_at <= ? THEN publish_at ELSE ? END,
 			updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ? RETURNING `+postColumns,
 			input.Title, input.Slug, input.Markdown, input.Publication, input.Publication, now.Unix(), published, now.Unix(), input.ID, input.Revision)
@@ -216,7 +226,12 @@ func (a *app) savePost(ctx context.Context, input postInput) (post, error) {
 		return post{}, errSlugTaken
 	case err != nil:
 		return post{}, fmt.Errorf("save post: %w", err)
-	default:
-		return item, nil
 	}
+	if err := a.updateAttachments(ctx, tx, item.ID, add, remove); err != nil {
+		return post{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return post{}, err
+	}
+	return item, nil
 }

@@ -29,6 +29,7 @@ type config struct {
 
 type app struct {
 	db            *sql.DB
+	attachmentDir string
 	now           func() time.Time
 	zone          *time.Location
 	adminPassword [sha256.Size]byte
@@ -105,6 +106,7 @@ func openApp(ctx context.Context, cfg config) (*app, error) {
 	password := sha256.Sum256([]byte(cfg.password))
 	cfg.password = ""
 	app := &app{db: db, now: time.Now, zone: zone, adminPassword: password, config: cfg}
+	app.attachmentDir = dbPath + ".attachments"
 	if err := app.turnstile.load(dbPath + ".turnstile.json"); err != nil {
 		db.Close()
 		return nil, err
@@ -118,10 +120,10 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version == 1 {
+	if version == 2 {
 		return nil
 	}
-	if version != 0 {
+	if version != 0 && version != 1 {
 		return fmt.Errorf("unsupported database version %d", version)
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -146,7 +148,13 @@ func migrate(ctx context.Context, db *sql.DB) error {
 			id INTEGER PRIMARY KEY, path TEXT NOT NULL, ip TEXT NOT NULL, visited_at INTEGER NOT NULL
 		);
 		CREATE INDEX IF NOT EXISTS visits_time ON visits(visited_at DESC, id DESC);
-		PRAGMA user_version = 1;
+		CREATE TABLE IF NOT EXISTS attachments (
+			id TEXT PRIMARY KEY, post_id INTEGER REFERENCES posts(id),
+			name TEXT NOT NULL, size INTEGER NOT NULL, received INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS attachments_post ON attachments(post_id, updated_at);
+		PRAGMA user_version = 2;
 	`)
 	if err != nil {
 		return err

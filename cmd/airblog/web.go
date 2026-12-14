@@ -58,6 +58,7 @@ type view struct {
 	Year                          int
 	Content                       template.HTML
 	Form                          postInput
+	Attachments                   []attachment
 	Schedule, Zone                string
 	Prev, Next                    string
 	Stats                         siteStats
@@ -76,6 +77,7 @@ func (a *app) routes() http.Handler {
 	}
 	mux.HandleFunc("GET /{$}", a.requireVisit(a.home))
 	mux.HandleFunc("GET /posts/{slug}", a.requireVisit(a.readPost))
+	mux.HandleFunc("GET /downloads/{id}", a.requireVisit(a.downloadAttachment))
 	mux.HandleFunc("POST /turnstile/verify", a.verifyVisit)
 	mux.HandleFunc("GET /turnstile/verify", a.verifyVisit)
 	mux.Handle("GET /style.css", http.FileServerFS(webFiles))
@@ -98,6 +100,10 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /admin/posts/save", a.requireAdmin(a.submitPost))
 	mux.HandleFunc("POST /admin/posts/import", a.requireAdmin(a.importPost))
 	mux.HandleFunc("POST /admin/posts/preview", a.requireAdmin(a.previewPost))
+	mux.HandleFunc("POST /admin/attachments", a.requireAdmin(a.startAttachment))
+	mux.HandleFunc("POST /admin/attachments/{id}", a.requireAdmin(a.writeAttachment))
+	mux.HandleFunc("DELETE /admin/attachments/{id}", a.requireAdmin(a.cancelAttachment))
+	mux.HandleFunc("GET /admin/attachments/{id}", a.requireAdmin(a.adminDownload))
 	mux.HandleFunc("GET /admin/traffic", a.requireAdmin(a.traffic))
 	mux.HandleFunc("GET /admin/agents", a.requireAdmin(a.agentPage))
 	mux.HandleFunc("POST /admin/agents", a.requireAdmin(a.issueAgent))
@@ -118,12 +124,14 @@ func (a *app) routes() http.Handler {
 		}
 		if r.Method == http.MethodPost {
 			maxBody := int64(2 << 20)
-			switch r.URL.Path {
-			case "/mcp":
+			switch path := r.URL.Path; {
+			case path == "/mcp":
 				maxBody = 4 << 20
-			case "/admin/posts/import":
+			case path == "/admin/posts/import":
 				maxBody = maxMarkdown + (32 << 10)
-			case "/admin/login", "/admin/agents", "/turnstile/verify":
+			case strings.HasPrefix(path, "/admin/attachments/"):
+				maxBody = chunkSize
+			case path == "/admin/attachments", path == "/admin/login", path == "/admin/agents", path == "/turnstile/verify":
 				maxBody = 8 << 10
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
@@ -142,9 +150,10 @@ func contentPolicy(widget bool) string {
 
 func (a *app) templates() *template.Template {
 	return template.Must(template.New("").Funcs(template.FuncMap{
-		"asset": assetURL,
-		"date":  func(t time.Time) string { return t.In(a.zone).Format("2006 年 01 月 02 日") },
-		"stamp": func(t time.Time) string { return t.In(a.zone).Format("2006-01-02 15:04") },
+		"asset":           assetURL,
+		"attachmentLimit": func() int64 { return maxAttachmentSize },
+		"date":            func(t time.Time) string { return t.In(a.zone).Format("2006 年 01 月 02 日") },
+		"stamp":           func(t time.Time) string { return t.In(a.zone).Format("2006-01-02 15:04") },
 		"status": func(s string) string {
 			return map[string]string{"draft": "草稿", "scheduled": "定时发布", "published": "已发布"}[s]
 		},
@@ -275,7 +284,12 @@ func (a *app) readPost(w http.ResponseWriter, r *http.Request) {
 		a.internalError(w, err)
 		return
 	}
-	if a.render(w, http.StatusOK, "post", view{Title: item.Title, Post: item, Content: body}) {
+	files, err := a.postAttachments(r.Context(), item)
+	if err != nil {
+		a.internalError(w, err)
+		return
+	}
+	if a.render(w, http.StatusOK, "post", view{Title: item.Title, Post: item, Content: body, Attachments: files}) {
 		a.recordView(r, "/posts/"+item.Slug)
 	}
 }
@@ -321,7 +335,7 @@ func (a *app) editPost(w http.ResponseWriter, r *http.Request) {
 			data.Notice = "文章已保存。"
 		}
 	}
-	a.render(w, http.StatusOK, "edit", data)
+	a.renderEditor(w, r, http.StatusOK, data)
 }
 
 func postError(err error) (int, bool) {
@@ -353,13 +367,13 @@ func (a *app) submitPost(w http.ResponseWriter, r *http.Request) {
 	if ts, err := time.ParseInLocation("2006-01-02T15:04", schedule, a.zone); err == nil && ts.Format("2006-01-02T15:04") == schedule {
 		input.Schedule = ts.Format(time.RFC3339)
 	}
-	item, err := a.savePost(r.Context(), input)
+	item, err := a.savePostWithFiles(r.Context(), input, form["add_file"], form["remove_file"])
 	if err != nil {
 		if code, known := postError(err); known {
 			if id > 0 {
 				item, _ = a.getPost(r.Context(), id)
 			}
-			a.render(w, code, "edit", view{Title: "保存文章", Section: "posts", Error: err.Error(),
+			a.renderEditor(w, r, code, view{Title: "保存文章", Section: "posts", Error: err.Error(),
 				Post: item, Form: input, Schedule: schedule, Zone: a.zone.String()})
 		} else {
 			a.internalError(w, err)

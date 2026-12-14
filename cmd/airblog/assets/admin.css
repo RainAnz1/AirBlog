@@ -136,6 +136,20 @@ input:not([type=file], #title):focus-visible, select:focus-visible { border-colo
 .editor textarea { resize: vertical; font: 1rem/1.95 var(--mono); }
 #rendered > :first-child { margin-top: 0; }
 .editor-footer { padding: .95rem var(--gutter); border-bottom: none; color: var(--muted); font-size: .83rem; }
+.editor.dragging-files { outline: 2px dashed var(--accent); outline-offset: -3px; }
+#attachments { padding: 0 var(--gutter) 1.25rem; }
+#attachments .hint { font-size: .82rem; }
+#attachment-alert { margin-top: .5rem; color: var(--error); font-size: .88rem; }
+#attachment-list:not(:empty) { gap: .5rem; }
+#attachment-list .file-row { background: var(--soft); padding-block: .55rem; }
+#attachment-list .file-row:first-child { margin-top: .85rem; }
+#attachment-list .text-button { font-size: .83rem; color: var(--accent); }
+#attachment-list [data-remove] { color: var(--muted); }
+#attachment-list [data-remove]:hover, #attachment-list [data-failed] small { color: var(--error); }
+#attachment-list [data-removed] .file-name { text-decoration: line-through; color: var(--muted); }
+#attachment-list [data-removed] small::after { content: " · 保存后移除"; color: var(--error); }
+#attachment-list [data-removed] [data-remove] { color: var(--accent); }
+#attachment-list progress { width: 100%; height: .55rem; accent-color: var(--accent); }
 .editor-settings { padding: 1.35rem; }
 .editor-settings .text-button { justify-self: start; }
 .schedule { border-block: 1px solid var(--line); }

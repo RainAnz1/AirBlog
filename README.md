@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-AirBlog is a lightweight dynamic blog built with Go and SQLite. The web dashboard edits Markdown, imports files, publishes or schedules posts, and shows page views and visitor IPs. Agents can use the built-in MCP endpoint with their own access tokens.
+AirBlog is a lightweight dynamic blog built with Go and SQLite. The web dashboard lets you edit and import Markdown, attach downloadable files, publish or schedule posts, and view traffic and visitor IPs. Agents can use the built-in MCP endpoint with their own access tokens.
 
 ## Run locally
 

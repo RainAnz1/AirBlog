@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-AirBlog 是一个用 Go 和 SQLite 开发的轻量动态博客。Web 后台支持 Markdown 编辑和导入、立即或定时发布、浏览量统计和访客 IP 明细。AI Agent 可以使用独立令牌连接内置的 MCP 接口。
+AirBlog 是一个用 Go 和 SQLite 开发的轻量动态博客。Web 后台支持 Markdown 编辑和导入、文章附件、立即或定时发布、浏览量统计和访客 IP 明细。AI Agent 可以使用独立令牌连接内置的 MCP 接口。
 
 ## 本地启动
 

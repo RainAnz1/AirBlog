@@ -114,6 +114,7 @@
 {{define "edit"}}{{template "head" .}}
 <body class="writing">
 <script src="{{asset "/assets/editor.js"}}" defer></script>
+<script src="{{asset "/assets/attachments.js"}}" defer></script>
 <form id="editor" action="/admin/posts/save" method="post">
   <input type="hidden" name="id" value="{{.Form.ID}}"><input type="hidden" name="revision" value="{{.Form.Revision}}">
   <header class="editor-bar">
@@ -151,7 +152,45 @@
         <textarea name="markdown" id="markdown" rows="18" spellcheck="false" aria-label="正文 Markdown" placeholder="开始写作，支持 Markdown 语法…">
 {{.Form.Markdown}}</textarea>
         <div id="rendered" class="prose" aria-live="polite" hidden></div>
-        <div class="editor-footer"><span>Markdown</span><span class="js-only" id="word-count"></span></div>
+        <div class="editor-footer js-only">
+          <button type="button" class="button" id="add-attachment">{{template "icon" "Paperclip"}}添加附件</button>
+          <span id="word-count"></span>
+        </div>
+        <section id="attachments" aria-label="文章附件" data-limit="{{attachmentLimit}}">
+          <input type="file" id="attachment-picker" multiple hidden>
+          <p class="hint js-only">可拖入多个文件，单个最大 500 MB。保存后随文章发布，显示在文末。</p>
+          <p id="attachment-alert" role="alert" hidden></p>
+          <ul class="file-list" id="attachment-list">
+            {{range .Attachments}}
+              <li class="file-row" data-id="{{.ID}}" {{if .Remove}}data-removed{{end}}>
+                {{template "icon" "FileText"}}
+                <div class="file-info">
+                  <a href="/admin/attachments/{{.ID}}" class="file-name">{{.Name}}</a>
+                  <small>{{.SizeLabel}}{{if .Pending}} · 已上传，待保存{{end}}</small>
+                </div>
+                {{if .Pending}}
+                  <input type="hidden" name="add_file" value="{{.ID}}">
+                {{else}}
+                  <input type="hidden" name="remove_file" value="{{.ID}}" {{if not .Remove}}disabled{{end}}>
+                {{end}}
+                <button type="button" class="text-button js-only" data-remove>{{if .Remove}}撤销移除{{else}}移除{{end}}</button>
+              </li>
+            {{end}}
+          </ul>
+          <template id="attachment-row">
+            <li class="file-row" data-incomplete>
+              {{template "icon" "FileText"}}
+              <div class="file-info">
+                <a class="file-name"></a>
+                <small role="status">等待上传</small>
+                <progress value="0" hidden></progress>
+              </div>
+              <input type="hidden" name="add_file" disabled>
+              <button type="button" class="text-button" data-retry hidden>重试</button>
+              <button type="button" class="text-button" data-remove>取消</button>
+            </li>
+          </template>
+        </section>
       </section>
       <aside class="panel form-stack editor-settings" aria-label="发布设置">
         <div class="panel-heading"><h2>发布设置</h2>

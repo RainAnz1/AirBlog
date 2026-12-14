@@ -296,6 +296,31 @@ li + li .entry { border-top: 1px solid var(--line); }
 .post-heading { display: grid; gap: 1rem; margin-block: 1.6rem 2rem; padding-bottom: 1.75rem; border-bottom: 1px solid var(--line); }
 .post-heading h1 { font-size: clamp(2rem, 4vw, 2.65rem); }
 .reader-actions { border-top: 1px solid var(--line); padding-top: 1.5rem; margin-top: 3rem; }
+.downloads { margin-top: 2.5rem; }
+.downloads h2 { display: flex; gap: .55rem; align-items: center; margin-bottom: 1rem; }
+.downloads h2 span { color: var(--muted); font-size: .9rem; font-variant-numeric: tabular-nums; }
+.file-list { display: grid; list-style: none; padding: 0; gap: .65rem; }
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: clamp(.5rem, 2vw, 1rem);
+  padding: .85rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 1.1rem;
+  background: var(--surface);
+}
+.file-row > .icon { padding: .65rem; width: 2.65rem; height: 2.65rem; color: var(--accent); background: var(--accent-soft); border-radius: .85rem; }
+.file-info { flex: 1; min-width: 0; display: grid; gap: .12rem; }
+.file-name { overflow-wrap: anywhere; font-size: .97rem; font-weight: 600; color: var(--ink); }
+.file-info small { font-size: .8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.downloads .file-row:hover { border-color: var(--accent); }
+.downloads .file-row:hover .file-name { color: var(--accent); }
+.downloads .button { color: var(--accent); padding-inline: 1rem; }
+@media (max-width: 30rem) {
+  .file-row { padding: .75rem; }
+  .file-row > .icon { display: none; }
+  .downloads .button { padding-inline: .75rem; }
+}
 .prose { font-size: 1.08rem; line-height: 1.95; overflow-wrap: anywhere; color: var(--body); }
 .prose > * { margin: 0; }
 .prose > * + * { margin-top: 1.15em; }

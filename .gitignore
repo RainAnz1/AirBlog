@@ -24,6 +24,7 @@ secrets/
 # Local runtime data and logs
 /data/
 /uploads/
+*.attachments/
 /backups/
 /logs/
 /exports/

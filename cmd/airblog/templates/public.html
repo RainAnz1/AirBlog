@@ -137,6 +137,22 @@
         <div class="meta">{{template "icon" "CalendarDays"}}{{template "date" .Post.PublishAt}}</div>
       </header>
       <div class="prose">{{.Content}}</div>
+      {{with .Attachments}}
+      <section class="downloads" aria-labelledby="downloads-title">
+        <h2 id="downloads-title">{{template "icon" "Paperclip"}}附件下载<span>{{len .}}</span></h2>
+        <ul class="file-list">
+          {{range .}}
+          <li>
+            <a class="file-row" href="/downloads/{{.ID}}">
+              {{template "icon" "FileText"}}
+              <span class="file-info"><bdi class="file-name">{{.Name}}</bdi><small>{{.SizeLabel}}</small></span>
+              <span class="button">{{template "icon" "Download"}}下载</span>
+            </a>
+          </li>
+          {{end}}
+        </ul>
+      </section>
+      {{end}}
     </article>
     <div class="reader-actions">
       <a class="back-link" href="/">{{template "icon" "ArrowLeft"}}返回文章列表</a>

@@ -41,6 +41,13 @@
         failed('无法保存验证结果，请允许 Cookie 后重试。')
         return
       }
+      // A file response leaves the challenge document visible in this tab.
+      if (location.pathname.startsWith('/downloads/')) {
+        const download = document.createElement('a')
+        download.href = location.pathname
+        download.textContent = '重新下载'
+        message.replaceChildren('验证通过，下载即将开始。', download)
+      }
       location.reload()
     } catch {
       failed('连接失败，请检查网络后重试。')

@@ -120,6 +120,9 @@ func (a *app) recentVisits(ctx context.Context, ip, path string) ([]visit, error
 }
 
 func (a *app) cleanRecords(ctx context.Context) {
+	if err := a.cleanAttachments(ctx); err != nil {
+		slog.Warn("expire attachments", "error", err)
+	}
 	now := a.now()
 	if _, err := a.db.ExecContext(ctx, "DELETE FROM visits WHERE visited_at < ?", now.Add(-visitRetention).Unix()); err != nil {
 		slog.Warn("expire visits", "error", err)
