@@ -246,3 +246,22 @@ input[type=datetime-local] { appearance: none; max-width: 100%; }
 #confirm-message { margin: .75rem 0 1.5rem; color: var(--body); overflow-wrap: anywhere; }
 #confirm-action .actions { justify-content: flex-end; flex-wrap: wrap; }
 #confirm-action .destructive { background: #c32e43; box-shadow: var(--lens); }
+
+/* Verification only appears on the challenge, sign-in and setup screens. */
+.human-check { display: grid; justify-items: center; gap: .65rem; min-width: 0; }
+.login-body > .human-check { margin-top: 1.4rem; }
+#turnstile { width: 100%; min-width: 0; text-align: center; }
+#check-status { text-align: center; }
+.form-stack .button:disabled { opacity: .55; cursor: not-allowed; transform: none; }
+.security-panel { max-width: 39rem; padding: clamp(1.15rem, 3vw, 2rem); display: grid; gap: 1.25rem; }
+.security-panel .actions { flex-wrap: wrap; }
+.security-panel input { border-radius: .8rem; }
+@media (max-width: 59rem) {
+  .sidebar nav a { padding-inline: .55rem; }
+  .sidebar nav .icon { display: none; }
+}
+@media (max-width: 28rem) {
+  .sidebar nav { display: grid; grid-template-columns: 1fr 1fr; }
+  .login-body { padding: 1.25rem; }
+  .security-panel input { font-size: 1rem; }
+}

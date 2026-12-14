@@ -65,6 +65,9 @@ type view struct {
 	FilterIP, FilterPath          string
 	Agents                        []agent
 	AgentToken                    string
+	SiteKey, Action, SetupID      string
+	VerificationHost              string
+	VerificationEnabled           bool
 }
 
 func (a *app) routes() http.Handler {
@@ -73,8 +76,10 @@ func (a *app) routes() http.Handler {
 	if err != nil {
 		panic(err)
 	}
-	mux.HandleFunc("GET /{$}", a.home)
-	mux.HandleFunc("GET /posts/{slug}", a.readPost)
+	mux.HandleFunc("GET /{$}", a.requireVisit(a.home))
+	mux.HandleFunc("GET /posts/{slug}", a.requireVisit(a.readPost))
+	mux.HandleFunc("POST /turnstile/verify", a.verifyVisit)
+	mux.HandleFunc("GET /turnstile/verify", a.verifyVisit)
 	mux.Handle("GET /style.css", http.FileServerFS(webFiles))
 	mux.Handle("GET /assets/{filename}", http.StripPrefix("/assets/", http.FileServerFS(assets)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -89,6 +94,10 @@ func (a *app) routes() http.Handler {
 	})
 	mux.HandleFunc("POST /admin/login", a.login)
 	mux.HandleFunc("POST /admin/logout", a.requireAdmin(a.logout))
+	mux.HandleFunc("GET /admin/security", a.requireAdmin(a.securityPage))
+	mux.HandleFunc("POST /admin/security/prepare", a.requireAdmin(a.prepareTurnstile))
+	mux.HandleFunc("POST /admin/security/enable", a.requireAdmin(a.enableTurnstile))
+	mux.HandleFunc("POST /admin/security/disable", a.requireAdmin(a.disableTurnstile))
 	mux.HandleFunc("GET /admin/{$}", a.requireAdmin(a.adminPosts))
 	mux.HandleFunc("GET /admin/posts/new", a.requireAdmin(a.editPost))
 	mux.HandleFunc("GET /admin/posts/{id}", a.requireAdmin(a.editPost))
@@ -104,7 +113,7 @@ func (a *app) routes() http.Handler {
 	protected := http.NewCrossOriginProtection().Handler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' https:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", contentPolicy(false))
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
 		if strings.HasPrefix(r.URL.Path, "/admin") || r.URL.Path == "/mcp" {
@@ -120,13 +129,21 @@ func (a *app) routes() http.Handler {
 				maxBody = 4 << 20
 			case "/admin/posts/import":
 				maxBody = maxMarkdown + (32 << 10)
-			case "/admin/login", "/admin/agents":
+			case "/admin/login", "/admin/agents", "/turnstile/verify", "/admin/security/prepare", "/admin/security/enable", "/admin/security/disable":
 				maxBody = 8 << 10
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 		}
 		protected.ServeHTTP(w, r)
 	})
+}
+
+func contentPolicy(widget bool) string {
+	sources := "script-src 'self';"
+	if widget {
+		sources = "script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com;"
+	}
+	return "default-src 'none'; style-src 'self'; " + sources + " connect-src 'self'; img-src 'self' https:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 }
 
 func (a *app) templates() *template.Template {
@@ -144,6 +161,12 @@ func (a *app) render(w http.ResponseWriter, code int, name string, data view) bo
 	data.Year = a.now().In(a.zone).Year()
 	if name == "login" {
 		data.Section = "login"
+		if keys := a.turnstile.current(); keys != nil {
+			data.SiteKey, data.Action = keys.SiteKey, loginAction
+		}
+	}
+	if data.SiteKey != "" {
+		w.Header().Set("Content-Security-Policy", contentPolicy(true))
 	}
 	var output bytes.Buffer
 	if err := a.webTemplates.ExecuteTemplate(&output, name, data); err != nil {

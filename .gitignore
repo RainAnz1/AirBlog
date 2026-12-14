@@ -27,6 +27,8 @@ secrets/
 *.sqlite*-journal
 *.sqlite*-wal
 *.sqlite*-shm
+*.turnstile.json
+.airblog-turnstile-*
 *.log
 
 # Dependencies, build output, and caches

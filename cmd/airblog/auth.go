@@ -64,6 +64,13 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 		a.render(w, http.StatusTooManyRequests, "login", view{Error: "登录尝试过多，请稍后再试。"})
 		return
 	}
+	keys := a.turnstile.current()
+	if keys != nil {
+		if err := a.turnstile.verify(r.Context(), keys, r.PostFormValue("cf-turnstile-response"), loginAction); err != nil {
+			a.render(w, verificationStatus(err), "login", view{Title: "登录", Error: err.Error()})
+			return
+		}
+	}
 	if subtle.ConstantTimeCompare(password[:], a.adminPassword[:]) != 1 {
 		a.render(w, http.StatusUnauthorized, "login", view{Error: "密码有误，请重试。"})
 		return
@@ -76,6 +83,9 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.setSessionCookie(w, token, int(sessionLife.Seconds()))
+	if keys != nil {
+		a.allowVisit(w, keys)
+	}
 	http.Redirect(w, r, "/admin/", http.StatusSeeOther)
 }
 

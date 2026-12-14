@@ -34,6 +34,7 @@ type app struct {
 	adminPassword [sha256.Size]byte
 	config        config
 	loginAttempts loginLimiter
+	turnstile     turnstile
 	webTemplates  *template.Template
 }
 
@@ -104,6 +105,10 @@ func openApp(ctx context.Context, cfg config) (*app, error) {
 	password := sha256.Sum256([]byte(cfg.password))
 	cfg.password = ""
 	app := &app{db: db, now: time.Now, zone: zone, adminPassword: password, config: cfg}
+	if err := app.turnstile.load(dbPath + ".turnstile.json"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	app.webTemplates = app.templates()
 	return app, nil
 }
