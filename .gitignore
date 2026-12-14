@@ -1,0 +1,45 @@
+# Local configuration and credentials
+*.local
+*.local.*
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.key
+*.pem
+*.p12
+*.pfx
+.netrc
+.local/
+secrets/
+
+# Local runtime data and logs
+/data/
+/uploads/
+/backups/
+/logs/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite*-journal
+*.sqlite*-wal
+*.sqlite*-shm
+*.log
+
+# Dependencies, build output, and caches
+node_modules/
+/dist/
+/build/
+.cache/
+
+# Editor, assistant, and operating system files
+.idea/
+.vscode/
+.codex/
+.claude/
+.DS_Store
+._*
+Thumbs.db
