@@ -41,12 +41,11 @@ Go 的 `net/http` 与 `html/template` 提供路由和服务端渲染，模板、
 ## 可选的 Cloudflare Turnstile 人机验证
 
 1. 在 [Cloudflare Turnstile](https://dash.cloudflare.com/?to=/:account/turnstile) 添加小组件，主机名填博客使用的域名，不含协议、端口和路径。选择全球版（Rest of World）及托管模式，关闭预通行。支持仅 DNS 解析的站点，无需改动代理模式。
-2. 从博客正式域名登录后台，打开「人机验证」，输入 Site Key 和 Secret Key。用当前域名测试组件，点击「验证并启用」。服务端会调用 [Siteverify](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/) 校验结果、域名和用途。测试失败不会替换生效中的密钥。
-3. 访客首次访问首页、搜索、归档或文章时会先验证，通过后同一浏览器可通行 24 小时。每次后台登录都需要独立验证和密码。已经登录的会话继续有效。验证页不记入浏览量。MCP 仍使用 Bearer 令牌，健康检查和静态资源无需验证。
+2. 由服务器管理员在数据库文件路径后追加 `.turnstile.json` 创建私有配置文件，权限设为 `0600`。JSON 对象包含四个字符串字段 `SiteKey`、`SecretKey`、`Hostname`（组件绑定的主机名）和 `SigningKey`（独立生成的 32 字节随机数，使用十六进制编码）。旧版配置可以直接沿用。不要将配置或备份放进仓库、静态资源或构建产物。
+3. 程序仅在启动时读取配置。文件不存在时默认关闭，配置无效时拒绝启动。更换密钥需在服务端更新文件并重启服务，后台没有设置页面或修改接口。更换 `SigningKey` 会使旧访客凭证失效。
+4. 启用后，访客首次访问首页、搜索、归档或文章时会先验证，通过后同一浏览器可通行 24 小时。每次后台登录都需要独立验证和密码。服务端调用 [Siteverify](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/) 校验结果、域名和用途。已经登录的会话继续有效。验证页不记入浏览量。MCP 仍使用 Bearer 令牌，健康检查和静态资源无需验证。
 
 启用后，无法执行 JavaScript 或保存 Cookie 的客户端可能无法读取正文，包括搜索引擎。验证服务不可用时，未通过验证的请求不会被放行。
-
-配置默认关闭。密钥单独保存在数据库文件路径加 `.turnstile.json` 后缀的文件中，权限为 `0600`，请限制备份访问。通过后台更换密钥会使旧访客凭证失效。「关闭人机验证」会删除本机配置，不会删除 Cloudflare 上的组件。若因组件故障无法登录，可由服务器管理员将该配置文件移到受保护的备份目录，然后重启服务。不要删除 SQLite 数据库。
 
 ## 接入 Agent
 

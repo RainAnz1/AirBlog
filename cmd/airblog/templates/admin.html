@@ -5,7 +5,6 @@
     <a href="/admin/" {{if eq .Section "posts"}}aria-current="page"{{end}}>{{template "icon" "FileText"}}文章管理</a>
     <a href="/admin/traffic" {{if eq .Section "traffic"}}aria-current="page"{{end}}>{{template "icon" "ChartNoAxesColumn"}}访问统计</a>
     <a href="/admin/agents" {{if eq .Section "agents"}}aria-current="page"{{end}}>{{template "icon" "Bot"}}Agent 管理</a>
-    <a href="/admin/security" {{if eq .Section "security"}}aria-current="page"{{end}}>{{template "icon" "ShieldCheck"}}人机验证</a>
   </nav>
   <div class="admin-actions">
     <a href="/">{{template "icon" "ArrowUpRight"}}查看博客</a>

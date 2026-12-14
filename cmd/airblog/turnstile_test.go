@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -34,8 +35,6 @@ func mockSiteverify(t *testing.T, a *app) {
 				body = `{"success":true,"action":"airblog_visit","hostname":"example.com"}`
 			case "login", "wrong-visit-action", "wrong-password":
 				body = `{"success":true,"action":"airblog_login","hostname":"example.com"}`
-			case "setup":
-				body = `{"success":true,"action":"airblog_setup","hostname":"example.com"}`
 			case "wrong-host":
 				body = `{"success":true,"action":"airblog_visit","hostname":"unrelated.example"}`
 			case "invalid-json":
@@ -89,7 +88,7 @@ func TestTurnstileBoundaries(t *testing.T) {
 	if !strings.Contains(get("/admin/login", nil, 200).Body.String(), `data-action="airblog_login"`) {
 		t.Fatal("missing login widget")
 	}
-	get("/admin/security", nil, 303)
+	get("/admin/security", nil, 404)
 	get("/healthz", nil, 200)
 	get("/assets/turnstile.js", nil, 200)
 	get("/turnstile/verify", nil, 403)
@@ -131,46 +130,42 @@ func TestTurnstileBoundaries(t *testing.T) {
 	}
 }
 
-func TestTurnstileSettings(t *testing.T) {
+func TestTurnstileConfigurationIsReadOnly(t *testing.T) {
 	a, _ := testApp(t)
-	mockSiteverify(t, a)
 	h := a.routes()
 	session := loginTestAdmin(t, h)
-	path := a.turnstile.file
-	keys := url.Values{"site_key": {testSite}, "secret_key": {testSecret}}
-	send(t, h, formRequest("/admin/security/prepare", keys, nil), 303)
-	page := send(t, h, formRequest("/admin/security/prepare", keys, session), 200)
-	if strings.Contains(page.Body.String(), testSecret) || !strings.Contains(page.Body.String(), "airblog_setup") || a.turnstile.current() != nil {
-		t.Fatal("setup leaked a secret or enabled too early")
+	path := a.config.dbPath + ".turnstile.json"
+	keys := turnstileKeys{testSite, testSecret, "example.com", strings.Repeat("a", 40)}
+	data, err := json.Marshal(keys)
+	if err != nil {
+		t.Fatal(err)
 	}
-	form := url.Values{"setup_id": {a.turnstile.pending.id}, "cf-turnstile-response": {"setup"}}
-	send(t, h, formRequest("/admin/security/enable", form, loginTestAdmin(t, h)), 409)
-	send(t, h, formRequest("/admin/security/enable", form, session), 303)
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0600 {
-		t.Fatal("expected restricted key file")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
 	}
-	var reloaded turnstile
-	if err := reloaded.load(path); err != nil || reloaded.current().SiteKey != testSite {
-		t.Fatal("configuration failed to reload")
+	if err := a.turnstile.load(path); err != nil || a.turnstile.active == nil || *a.turnstile.active != keys {
+		t.Fatal("could not load existing configuration")
 	}
-	req := httptest.NewRequest("GET", "/admin/security", nil)
-	req.AddCookie(session)
-	settings := send(t, h, req, 200)
-	if strings.Contains(settings.Body.String(), testSecret) || strings.Contains(settings.Header().Get("Content-Security-Policy"), "challenges.cloudflare.com") {
-		t.Fatal("third party or secrets on settings page")
+	r := httptest.NewRequest("GET", "/admin/", nil)
+	r.AddCookie(session)
+	if strings.Contains(send(t, h, r, 200).Body.String(), "/admin/security") {
+		t.Fatal("settings link still exposed")
 	}
-	send(t, h, formRequest("/admin/security/prepare", keys, session), 200)
-	form.Set("setup_id", a.turnstile.pending.id)
-	form.Set("cf-turnstile-response", "denied")
-	send(t, h, formRequest("/admin/security/enable", form, session), 403)
-	if *a.turnstile.current() != *reloaded.current() {
-		t.Fatal("failed attempt changed active keys")
+	r = httptest.NewRequest("GET", "/admin/security", nil)
+	r.AddCookie(session)
+	send(t, h, r, 404)
+	for _, endpoint := range []string{"prepare", "enable", "disable"} {
+		send(t, h, formRequest("/admin/security/"+endpoint, nil, session), 404)
 	}
-	send(t, h, formRequest("/admin/security/disable", nil, nil), 303)
-	send(t, h, formRequest("/admin/security/disable", nil, session), 303)
-	if _, err := os.Stat(path); !os.IsNotExist(err) || a.turnstile.current() != nil {
-		t.Fatal("disable did not remove settings")
+	stored, err := os.ReadFile(path)
+	if err != nil || string(stored) != string(data) || *a.turnstile.active != keys {
+		t.Fatal("configuration changed over HTTP")
 	}
-	loginTestAdmin(t, h)
+	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var invalid turnstile
+	if invalid.load(path) == nil {
+		t.Fatal("malformed configuration should prevent startup")
+	}
 }

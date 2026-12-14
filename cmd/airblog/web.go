@@ -65,9 +65,7 @@ type view struct {
 	FilterIP, FilterPath          string
 	Agents                        []agent
 	AgentToken                    string
-	SiteKey, Action, SetupID      string
-	VerificationHost              string
-	VerificationEnabled           bool
+	SiteKey, Action               string
 }
 
 func (a *app) routes() http.Handler {
@@ -94,10 +92,6 @@ func (a *app) routes() http.Handler {
 	})
 	mux.HandleFunc("POST /admin/login", a.login)
 	mux.HandleFunc("POST /admin/logout", a.requireAdmin(a.logout))
-	mux.HandleFunc("GET /admin/security", a.requireAdmin(a.securityPage))
-	mux.HandleFunc("POST /admin/security/prepare", a.requireAdmin(a.prepareTurnstile))
-	mux.HandleFunc("POST /admin/security/enable", a.requireAdmin(a.enableTurnstile))
-	mux.HandleFunc("POST /admin/security/disable", a.requireAdmin(a.disableTurnstile))
 	mux.HandleFunc("GET /admin/{$}", a.requireAdmin(a.adminPosts))
 	mux.HandleFunc("GET /admin/posts/new", a.requireAdmin(a.editPost))
 	mux.HandleFunc("GET /admin/posts/{id}", a.requireAdmin(a.editPost))
@@ -129,7 +123,7 @@ func (a *app) routes() http.Handler {
 				maxBody = 4 << 20
 			case "/admin/posts/import":
 				maxBody = maxMarkdown + (32 << 10)
-			case "/admin/login", "/admin/agents", "/turnstile/verify", "/admin/security/prepare", "/admin/security/enable", "/admin/security/disable":
+			case "/admin/login", "/admin/agents", "/turnstile/verify":
 				maxBody = 8 << 10
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
@@ -161,7 +155,7 @@ func (a *app) render(w http.ResponseWriter, code int, name string, data view) bo
 	data.Year = a.now().In(a.zone).Year()
 	if name == "login" {
 		data.Section = "login"
-		if keys := a.turnstile.current(); keys != nil {
+		if keys := a.turnstile.active; keys != nil {
 			data.SiteKey, data.Action = keys.SiteKey, loginAction
 		}
 	}

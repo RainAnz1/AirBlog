@@ -11,9 +11,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -23,31 +24,39 @@ const (
 	visitLifetime = 24 * time.Hour
 	visitAction   = "airblog_visit"
 	loginAction   = "airblog_login"
-	setupAction   = "airblog_setup"
 )
 
 type turnstileKeys struct {
 	SiteKey, SecretKey, Hostname, SigningKey string
 }
 
-type setupAttempt struct {
-	keys        turnstileKeys
-	id, session string
-	expires     time.Time
-}
-
+// Configuration is read once at startup. HTTP handlers never change it.
 type turnstile struct {
-	mu      sync.RWMutex
-	active  *turnstileKeys
-	pending *setupAttempt
-	file    string
-	client  http.Client
+	active *turnstileKeys
+	client http.Client
 }
 
-func (ts *turnstile) current() *turnstileKeys {
-	ts.mu.RLock()
-	defer ts.mu.RUnlock()
-	return ts.active
+var keyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{10,128}$`)
+
+func (ts *turnstile) load(path string) error {
+	ts.client = http.Client{
+		Timeout:       7 * time.Second,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var keys turnstileKeys
+	if json.Unmarshal(data, &keys) != nil || !keyPattern.MatchString(keys.SiteKey) ||
+		!keyPattern.MatchString(keys.SecretKey) || keys.Hostname == "" || len(keys.SigningKey) < 32 {
+		return errors.New("invalid Turnstile configuration")
+	}
+	ts.active = &keys
+	return nil
 }
 
 var errVerification = errors.New("人机验证未通过或已过期，请重新验证。")
@@ -120,7 +129,7 @@ func (a *app) hasVisit(r *http.Request, keys *turnstileKeys) bool {
 
 func (a *app) requireVisit(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if keys := a.turnstile.current(); keys != nil {
+		if keys := a.turnstile.active; keys != nil {
 			w.Header().Set("Cache-Control", "private, no-store")
 			if !a.hasVisit(r, keys) {
 				a.render(w, http.StatusOK, "challenge", view{
@@ -142,7 +151,7 @@ func verificationStatus(err error) int {
 
 func (a *app) verifyVisit(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	keys := a.turnstile.current()
+	keys := a.turnstile.active
 	if keys == nil {
 		w.WriteHeader(http.StatusNoContent)
 		return
