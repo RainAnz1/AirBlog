@@ -1,87 +1,183 @@
 {{define "adminNav"}}
-<header class="admin-header">
-  <a class="wordmark" href="/admin/">AirBlog<span>.</span></a>
+<header class="sidebar">
+  {{template "brand" "/admin/"}}
   <nav aria-label="管理导航">
-    <a href="/admin/" {{if eq .Section "posts"}}aria-current="page"{{end}}>文章</a>
-    <a href="/admin/traffic" {{if eq .Section "traffic"}}aria-current="page"{{end}}>访问统计</a>
-    <a href="/admin/agents" {{if eq .Section "agents"}}aria-current="page"{{end}}>Agent 管理</a>
+    <a href="/admin/" {{if eq .Section "posts"}}aria-current="page"{{end}}>{{template "icon" "FileText"}}文章管理</a>
+    <a href="/admin/traffic" {{if eq .Section "traffic"}}aria-current="page"{{end}}>{{template "icon" "ChartNoAxesColumn"}}访问统计</a>
+    <a href="/admin/agents" {{if eq .Section "agents"}}aria-current="page"{{end}}>{{template "icon" "Bot"}}Agent 管理</a>
   </nav>
-  <div class="admin-actions"><a href="/">查看博客</a><form action="/admin/logout" method="post"><button class="text-button" type="submit">退出</button></form></div>
+  <div class="admin-actions">
+    <a href="/">{{template "icon" "ArrowUpRight"}}查看博客</a>
+    {{template "theme"}}
+    <form action="/admin/logout" method="post"><button class="icon-button" title="退出登录" aria-label="退出登录">{{template "icon" "LogOut"}}</button></form>
+  </div>
 </header>
 {{end}}
 
 {{define "feedback"}}
 {{if .Error}}<p class="feedback error" role="alert">{{.Error}}</p>{{end}}
-{{if .Notice}}<p class="feedback" role="status">{{.Notice}}</p>{{end}}
+{{if .Notice}}<p class="feedback" role="status">{{template "icon" "Check"}}{{.Notice}}</p>{{end}}
+{{end}}
+
+{{define "confirmAction"}}
+<dialog id="confirm-action" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+  <h2 id="confirm-title"></h2>
+  <p id="confirm-message"></p>
+  <form method="dialog" class="actions">
+    <button class="button" value="cancel" autofocus>取消</button>
+    <button class="button primary" value="accept"></button>
+  </form>
+</dialog>
 {{end}}
 
 {{define "login"}}{{template "head" .}}
-<body class="admin"><main class="login-shell">
-  <a class="wordmark" href="/">AirBlog<span>.</span></a>
-  <section class="panel login-panel">
+<body class="login">
+<main class="login-shell panel">
+  <div class="login-cover">{{template "brand" "/"}}</div>
+  <div class="login-body">
     <h1>登录后台</h1>
     {{template "feedback" .}}
     <form action="/admin/login" method="post" class="form-stack">
-      <label for="password">管理密码<input type="password" id="password" name="password" autocomplete="current-password" required></label>
-      <button class="button primary" type="submit">登录</button>
+      <label for="password">管理密码<input type="password" id="password" name="password" autocomplete="current-password" placeholder="输入管理密码" required></label>
+      <button class="button primary">登录{{template "icon" "ArrowRight"}}</button>
     </form>
-  </section>
+    <a class="back-link" href="/">{{template "icon" "ArrowLeft"}}返回博客</a>
+  </div>
 </main></body></html>{{end}}
 
 {{define "adminPosts"}}{{template "head" .}}
 <body class="admin">{{template "adminNav" .}}
 <main class="admin-shell">
-  <div class="page-heading"><h1>文章</h1><a class="button primary" href="/admin/posts/new">新建文章</a></div>
+  <div class="page-heading">
+    <h1>文章管理</h1>
+    <div class="actions">
+      <button type="button" class="button" popovertarget="import">{{template "icon" "Upload"}}导入 Markdown</button>
+      <a class="button primary" href="/admin/posts/new">{{template "icon" "Plus"}}新建文章</a>
+    </div>
+  </div>
   {{template "feedback" .}}
-  <details class="panel import-panel" {{if .Error}}open{{end}}>
-    <summary>导入 Markdown</summary>
-    <form class="inline-form" action="/admin/posts/import" method="post" enctype="multipart/form-data">
-      <label for="import-file">Markdown 文件<span class="hint">.md 或 .markdown，最大 512 KiB</span>
+  <section id="import" popover aria-label="导入 Markdown">
+    <div class="panel-heading"><h2>导入 Markdown</h2>
+      <button type="button" class="icon-button" popovertarget="import" popovertargetaction="hide" aria-label="关闭">{{template "icon" "X"}}</button>
+    </div>
+    <form class="form-stack" action="/admin/posts/import" method="post" enctype="multipart/form-data">
+      <label class="file-drop" for="import-file">{{template "icon" "FileUp"}}选择或拖入 Markdown 文件
+        <span class="hint">支持 .md 和 .markdown，最大 512 KiB</span>
         <input type="file" id="import-file" name="file" accept=".md,.markdown,text/markdown" required>
       </label>
-      <button class="button" type="submit">解析文件</button>
+      <p class="hint">导入后会先打开编辑器，确认内容后再发布。</p>
+      <button class="button primary">导入到编辑器{{template "icon" "ArrowRight"}}</button>
     </form>
-  </details>
-  <section class="panel table-panel" aria-label="文章列表">
-    {{if .Posts}}
-      <div class="table-scroll" tabindex="0" aria-label="文章列表表格"><table>
-        <thead><tr><th scope="col">标题</th><th scope="col">状态</th><th scope="col">发布时间</th><th scope="col">最近编辑</th></tr></thead>
-        <tbody>{{range .Posts}}<tr>
-          <td><a class="table-link" href="/admin/posts/{{.ID}}">{{.Title}}</a></td>
-          <td><span class="status {{.Status}}">{{status .Status}}</span></td>
-          <td>{{if .PublishAt}}{{stamp .PublishAt}}{{else}}—{{end}}</td><td>{{stamp .UpdatedAt}}</td>
-        </tr>{{end}}</tbody>
-      </table></div>
-      {{template "paging" .}}
-    {{else}}<p class="empty">还没有文章。可以新建文章，或导入现有的 Markdown 文件。</p>{{end}}
   </section>
+  <section class="panel library" aria-label="文章列表">
+    <div class="library-tools">
+      <nav class="segments tabs" aria-label="按状态筛选">
+        <a href="/admin/?q={{.Query}}" {{if not .Status}}aria-current="page"{{end}}>全部</a>
+        <a href="/admin/?status=published&amp;q={{.Query}}" {{if eq .Status "published"}}aria-current="page"{{end}}>已发布</a>
+        <a href="/admin/?status=draft&amp;q={{.Query}}" {{if eq .Status "draft"}}aria-current="page"{{end}}>草稿</a>
+        <a href="/admin/?status=scheduled&amp;q={{.Query}}" {{if eq .Status "scheduled"}}aria-current="page"{{end}}>定时发布</a>
+      </nav>
+      <form action="/admin/" class="library-search" role="search">
+        {{if .Status}}<input type="hidden" name="status" value="{{.Status}}">{{end}}
+        <input type="search" name="q" aria-label="搜索文章标题" value="{{.Query}}" placeholder="搜索文章标题" maxlength="150">
+        {{if .Query}}<a class="icon-button" href="/admin/?status={{.Status}}" aria-label="清空搜索">{{template "icon" "X"}}</a>{{end}}
+        <button class="icon-button" aria-label="搜索">{{template "icon" "Search"}}</button>
+      </form>
+    </div>
+    {{if .Posts}}
+      <table class="records post-records">
+        <thead><tr><th scope="col">文章标题</th><th scope="col">状态</th><th scope="col">发布时间</th><th scope="col">最近编辑</th><th scope="col">操作</th></tr></thead>
+        <tbody>{{range .Posts}}
+          <tr>
+            <td class="record-title"><a href="/admin/posts/{{.ID}}">{{.Title}}</a><small>/posts/{{.Slug}}</small></td>
+            <td class="record-status"><span class="status {{.Status}}">{{status .Status}}</span></td>
+            <td data-label="发布时间">{{if .PublishAt}}{{stamp .PublishAt}}{{else}}—{{end}}</td>
+            <td data-label="最近编辑">{{stamp .UpdatedAt}}</td>
+            <td class="record-actions">
+              <a class="icon-button" href="/admin/posts/{{.ID}}" title="编辑" aria-label="编辑《{{.Title}}》">{{template "icon" "PenLine"}}</a>
+              {{if eq .Status "published"}}
+                <a class="icon-button" href="/posts/{{.Slug}}" title="查看文章" aria-label="查看《{{.Title}}》">{{template "icon" "Eye"}}</a>
+                <a class="icon-button" href="/admin/traffic?path=/posts/{{.Slug}}#visits" title="访问记录" aria-label="《{{.Title}}》的访问记录">{{template "icon" "ChartNoAxesColumn"}}</a>
+              {{end}}
+            </td>
+          </tr>
+        {{end}}</tbody>
+      </table>
+    {{else if or .Query .Status}}
+      <p class="empty">没有符合条件的文章。<a href="/admin/">清除筛选</a></p>
+    {{else}}<p class="empty">还没有文章。<a href="/admin/posts/new">写第一篇文章</a></p>{{end}}
+  </section>
+  {{template "paging" .}}
 </main></body></html>{{end}}
 
 {{define "edit"}}{{template "head" .}}
-<body class="admin">{{template "adminNav" .}}
-<main class="admin-shell">
-  <div class="page-heading"><h1>{{.Title}}</h1>{{if eq .Post.Status "published"}}<a class="button" href="/posts/{{.Post.Slug}}">查看文章</a>{{end}}</div>
-  {{template "feedback" .}}
-  <form class="edit-grid" action="/admin/posts/save" method="post">
-    <input type="hidden" name="id" value="{{.Form.ID}}"><input type="hidden" name="revision" value="{{.Form.Revision}}">
-    <section class="panel form-stack editor" aria-label="文章内容">
-      <label for="title">标题<input name="title" id="title" value="{{.Form.Title}}" maxlength="150" required></label>
-      <label for="markdown">正文 <span class="hint">Markdown</span><textarea name="markdown" id="markdown" rows="18" spellcheck="false">
-{{.Form.Markdown}}</textarea></label>
-    </section>
-    <section class="panel form-stack editor-settings" aria-label="发布设置">
-      <h2>发布设置</h2>
-      {{if .Post.Status}}<span class="status {{.Post.Status}}">{{status .Post.Status}}</span>{{end}}
-      <label for="slug">链接别名<input name="slug" id="slug" value="{{.Form.Slug}}" maxlength="100" placeholder="留空时按标题生成"></label>
-      <label for="publication">发布操作<select name="publication" id="publication">
-        <option value="keep">{{if .Form.ID}}保持当前状态{{else}}保存为草稿{{end}}</option>
-        <option value="publish" {{if eq .Form.Publication "publish"}}selected{{end}}>立即发布</option>
-        <option value="schedule" {{if eq .Form.Publication "schedule"}}selected{{end}}>定时发布</option>
-        {{if .Form.ID}}<option value="draft" {{if eq .Form.Publication "draft"}}selected{{end}}>转为草稿</option>{{end}}
-      </select></label>
-      <label for="schedule">定时发布的时间<input type="datetime-local" name="schedule" id="schedule" value="{{.Schedule}}" aria-describedby="schedule-zone"></label>
-      <p class="hint" id="schedule-zone">时区 {{.Zone}}</p>
-      <button class="button primary" type="submit">保存文章</button>
-    </section>
-  </form>
-</main></body></html>{{end}}
+<body class="writing">
+<script src="/assets/editor.js" defer></script>
+<form id="editor" action="/admin/posts/save" method="post">
+  <input type="hidden" name="id" value="{{.Form.ID}}"><input type="hidden" name="revision" value="{{.Form.Revision}}">
+  <header class="editor-bar">
+    <a class="back-link" href="/admin/">{{template "icon" "ArrowLeft"}}文章管理</a>
+    <h1>{{.Title}}</h1>
+    <div class="actions">
+      {{template "theme"}}
+      <button class="button {{if eq .Post.Status "published"}}primary{{end}}" type="submit" name="publication" value="keep">
+        {{if or (eq .Post.Status "scheduled") (eq .Post.Status "published")}}保存修改{{else}}保存草稿{{end}}
+      </button>
+      {{if ne .Post.Status "published"}}<button class="button primary" type="submit" name="publication" value="publish" data-confirm="立即发布文章">立即发布{{template "icon" "Send"}}</button>{{end}}
+    </div>
+  </header>
+  <main class="editor-shell">
+    {{template "feedback" .}}
+    <div class="edit-grid">
+      <section class="panel editor" aria-label="文章内容">
+        <input name="title" id="title" value="{{.Form.Title}}" maxlength="150" required aria-label="文章标题" placeholder="输入文章标题">
+        <div class="tools js-only">
+          <div class="format" role="group" aria-label="Markdown 格式">
+            <button type="button" data-format="heading" title="二级标题" aria-label="二级标题">{{template "icon" "Heading2"}}</button>
+            <button type="button" data-format="bold" title="粗体" aria-label="粗体">{{template "icon" "Bold"}}</button>
+            <button type="button" data-format="italic" title="斜体" aria-label="斜体">{{template "icon" "Italic"}}</button>
+            <button type="button" data-format="quote" title="引用" aria-label="引用">{{template "icon" "Quote"}}</button>
+            <button type="button" data-format="list" title="列表" aria-label="列表">{{template "icon" "List"}}</button>
+            <button type="button" data-format="code" title="行内代码" aria-label="行内代码">{{template "icon" "Code"}}</button>
+            <button type="button" data-format="link" title="链接" aria-label="链接">{{template "icon" "Link"}}</button>
+            <button type="button" data-format="image" title="图片" aria-label="图片">{{template "icon" "Image"}}</button>
+          </div>
+          <div class="segments switcher" role="group" aria-label="编辑模式">
+            <button type="button" id="write" aria-pressed="true">编辑</button>
+            <button type="button" id="preview" aria-pressed="false">预览</button>
+          </div>
+        </div>
+        <textarea name="markdown" id="markdown" rows="18" spellcheck="false" aria-label="正文 Markdown" placeholder="开始写作，支持 Markdown 语法…">
+{{.Form.Markdown}}</textarea>
+        <div id="rendered" class="prose" aria-live="polite" hidden></div>
+        <div class="editor-footer"><span>Markdown</span><span class="js-only" id="word-count"></span></div>
+      </section>
+      <aside class="panel form-stack editor-settings" aria-label="发布设置">
+        <div class="panel-heading"><h2>发布设置</h2>
+          {{if .Post.Status}}<span class="status {{.Post.Status}}">{{status .Post.Status}}</span>{{else}}<span class="status">未保存</span>{{end}}
+        </div>
+        {{if eq .Post.Status "published"}}
+          <a class="button" href="/posts/{{.Post.Slug}}" target="_blank" rel="noopener">{{template "icon" "ArrowUpRight"}}查看已发布文章</a>
+          <p class="hint">保存修改后，读者会立即看到新版。</p>
+        {{end}}
+        {{if eq .Post.Status "scheduled"}}<p class="hint">将于 {{stamp .Post.PublishAt}} 发布（{{.Zone}}）</p>{{end}}
+        <label for="slug">链接别名<input name="slug" id="slug" value="{{.Form.Slug}}" maxlength="100" placeholder="留空时按标题生成">
+          <span class="hint path" id="slug-hint">/posts/{{if .Form.Slug}}{{.Form.Slug}}{{else}}…{{end}}</span>
+        </label>
+        <details class="schedule" {{if eq .Form.Publication "schedule"}}open{{end}}>
+          <summary>{{template "icon" "CalendarClock"}}{{if eq .Post.Status "scheduled"}}调整发布时间{{else}}定时发布{{end}}{{template "icon" "ChevronDown"}}</summary>
+          <div class="form-stack">
+            <label for="schedule">发布时间<input type="datetime-local" name="schedule" id="schedule" value="{{.Schedule}}" aria-describedby="schedule-zone"><span class="hint" id="schedule-zone">时区 {{.Zone}}</span></label>
+            {{if eq .Post.Status "published"}}<p class="hint">定时发布会暂时下架当前文章。</p>{{end}}
+            <button class="button primary" type="submit" name="publication" value="schedule">确认定时发布</button>
+          </div>
+        </details>
+        {{if or (eq .Post.Status "published") (eq .Post.Status "scheduled")}}
+          <button class="text-button danger" type="submit" name="publication" value="draft" data-confirm="转为草稿" data-message="转为草稿后，文章将不再公开，也不会定时发布。">{{if eq .Post.Status "scheduled"}}取消定时并转为草稿{{else}}下架并转为草稿{{end}}</button>
+        {{end}}
+      </aside>
+    </div>
+  </main>
+</form>
+{{template "confirmAction" .}}
+</body></html>{{end}}

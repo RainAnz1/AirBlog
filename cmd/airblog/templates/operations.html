@@ -1,30 +1,36 @@
 {{define "traffic"}}{{template "head" .}}
 <body class="admin">{{template "adminNav" .}}
 <main class="admin-shell">
-  <div class="page-heading"><h1>访问统计</h1></div>
+  <div class="page-heading"><h1>访问统计</h1><span class="hint">{{template "icon" "CalendarDays"}} 最近 30 天</span></div>
   <dl class="metrics">
-    <div class="panel"><dt>近 30 天浏览量</dt><dd>{{.Stats.Total.Views}}</dd></div>
-    <div class="panel"><dt>近 30 天独立访客 IP</dt><dd>{{.Stats.Total.Visitors}}</dd></div>
+    <div class="panel"><dt>{{template "icon" "Eye"}}浏览量</dt><dd>{{.Stats.Total.Views}}</dd></div>
+    <div class="panel"><dt>{{template "icon" "Users"}}独立访客 IP</dt><dd>{{.Stats.Total.Visitors}}</dd></div>
   </dl>
   <section class="panel table-panel">
-    <h2>页面浏览量</h2>
-    {{if .Stats.Pages}}<div class="table-scroll" tabindex="0" aria-label="页面浏览量表格"><table>
+    <div class="panel-heading"><h2>页面浏览量</h2><span class="hint">点击路径查看访问记录</span></div>
+    {{if .Stats.Pages}}<table class="records page-records">
       <thead><tr><th scope="col">页面</th><th scope="col">浏览量</th><th scope="col">独立 IP</th></tr></thead>
-      <tbody>{{range .Stats.Pages}}<tr><td><a class="table-link path" href="?path={{urlquery .Path}}">{{.Path}}</a></td><td>{{.Views}}</td><td>{{.Visitors}}</td></tr>{{end}}</tbody>
-    </table></div>{{else}}<p class="empty">目前没有浏览数据。</p>{{end}}
+      <tbody>{{range .Stats.Pages}}<tr>
+        <td class="path"><a href="?path={{.Path}}&amp;ip={{$.FilterIP}}#visits">{{.Path}}</a></td>
+        <td>{{.Views}}</td><td>{{.Visitors}}</td>
+      </tr>{{end}}</tbody>
+    </table>{{else}}<p class="empty">目前没有浏览数据。</p>{{end}}
   </section>
-  <section class="panel table-panel traffic-detail">
-    <h2>最近访问</h2>
-    <form class="inline-form filters" action="/admin/traffic" method="get">
+  <section class="panel table-panel traffic-detail" id="visits">
+    <div class="panel-heading"><h2>最近访问</h2><span class="hint">最多显示 100 条</span></div>
+    <form class="filters" action="/admin/traffic#visits" method="get">
       <label for="ip">访客 IP<input type="search" id="ip" name="ip" value="{{.FilterIP}}" placeholder="输入完整 IP"></label>
       <label for="path">页面路径<input type="search" id="path" name="path" value="{{.FilterPath}}" placeholder="例如 /posts/hello"></label>
-      <button class="button" type="submit">筛选</button>
-      {{if or .FilterIP .FilterPath}}<a class="button" href="/admin/traffic">清空</a>{{end}}
+      <button class="button primary">{{template "icon" "Search"}}筛选</button>
+      {{if or .FilterIP .FilterPath}}<a class="button" href="/admin/traffic#visits">清空</a>{{end}}
     </form>
-    {{if .Visits}}<div class="table-scroll" tabindex="0" aria-label="访问记录表格"><table>
+    {{if .Visits}}<table class="records visit-records">
       <thead><tr><th scope="col">访问时间</th><th scope="col">访客 IP</th><th scope="col">页面</th></tr></thead>
-      <tbody>{{range .Visits}}<tr><td>{{stamp .At}}</td><td><a class="table-link" href="?ip={{urlquery .IP}}">{{.IP}}</a></td><td class="path">{{.Path}}</td></tr>{{end}}</tbody>
-    </table></div>{{else}}<p class="empty">没有符合条件的访问记录。</p>{{end}}
+      <tbody>{{range .Visits}}<tr>
+        <td>{{stamp .At}}</td><td><a href="?ip={{.IP}}&amp;path={{$.FilterPath}}#visits">{{.IP}}</a></td>
+        <td class="path"><a href="?path={{.Path}}&amp;ip={{$.FilterIP}}#visits">{{.Path}}</a></td>
+      </tr>{{end}}</tbody>
+    </table>{{else}}<p class="empty">没有符合条件的访问记录。</p>{{end}}
   </section>
 </main></body></html>{{end}}
 
@@ -35,26 +41,40 @@
   {{template "feedback" .}}
   {{if .AgentToken}}<section class="panel token-panel">
     <h2>复制 Agent 令牌</h2>
-    <p class="hint">此令牌只显示一次。在 MCP 客户端中用它配置 Bearer 认证。</p>
-    <label for="agent-token">令牌<input id="agent-token" type="text" spellcheck="false" value="{{.AgentToken}}" readonly></label>
+    <p class="hint">令牌只显示一次。请现在复制，用于 MCP 客户端的 Bearer 认证。</p>
+    <div class="copy-field">
+      <input id="agent-token" type="text" aria-label="令牌" spellcheck="false" value="{{.AgentToken}}" readonly>
+      <button type="button" class="button primary js-only" data-copy="agent-token">{{template "icon" "Copy"}}复制令牌</button>
+    </div>
   </section>{{end}}
   <section class="panel agent-create">
     <h2>添加 Agent</h2>
-    <p class="hint">MCP 地址为本站的 <code>/mcp</code>，使用 Streamable HTTP。</p>
-    <form class="inline-form" action="/admin/agents" method="post">
-      <label for="agent-name">名称<input name="name" id="agent-name" maxlength="80" required></label>
+    <form class="filters" action="/admin/agents" method="post">
+      <label for="agent-name">名称<input name="name" id="agent-name" placeholder="例如 写作助手" maxlength="80" required></label>
       <label for="permission">权限<select id="permission" name="permission"><option value="read">只读</option><option value="write">编辑和发布</option></select></label>
-      <button class="button primary" type="submit">创建令牌</button>
+      <button class="button primary">{{template "icon" "Plus"}}创建令牌</button>
     </form>
+    <div class="endpoint">
+      <label for="endpoint">MCP 地址 <span class="hint">Streamable HTTP</span></label>
+      <div class="copy-field">
+        <input id="endpoint" type="text" value="/mcp" readonly>
+        <button type="button" class="button js-only" data-copy="endpoint">{{template "icon" "Copy"}}复制地址</button>
+      </div>
+    </div>
   </section>
   <section class="panel table-panel" aria-label="已创建的 Agent">
-    {{if .Agents}}<div class="table-scroll" tabindex="0" aria-label="Agent 列表表格"><table>
+    <div class="panel-heading"><h2>已创建的 Agent</h2></div>
+    {{if .Agents}}<table class="records agent-records">
       <thead><tr><th scope="col">名称</th><th scope="col">权限</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
       <tbody>{{range .Agents}}<tr>
-        <td>{{.Name}}</td><td>{{if eq .Permission "write"}}编辑和发布{{else}}只读{{end}}</td>
-        <td>{{if .Revoked}}已撤销{{else}}启用{{end}}</td>
-        <td>{{if not .Revoked}}<form action="/admin/agents/{{.ID}}/revoke" method="post"><button class="text-button" type="submit">撤销令牌</button></form>{{else}}—{{end}}</td>
+        <td class="record-title">{{.Name}}</td><td data-label="权限">{{if eq .Permission "write"}}编辑和发布{{else}}只读{{end}}</td>
+        <td class="record-status">{{if .Revoked}}<span class="status">已撤销</span>{{else}}<span class="status published">启用</span>{{end}}</td>
+        <td class="record-actions">{{if not .Revoked}}
+          <form action="/admin/agents/{{.ID}}/revoke" method="post"><button class="text-button danger" data-confirm="撤销令牌" data-message="「{{.Name}}」将立即失去访问权限。重新接入时需要创建新令牌。">撤销令牌</button></form>
+        {{else}}—{{end}}</td>
       </tr>{{end}}</tbody>
-    </table></div>{{else}}<p class="empty">还没有添加 Agent。</p>{{end}}
+    </table>{{else}}<p class="empty">还没有添加 Agent。</p>{{end}}
   </section>
-</main></body></html>{{end}}
+</main>
+{{template "confirmAction" .}}
+</body></html>{{end}}

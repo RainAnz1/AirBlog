@@ -101,7 +101,7 @@ func (a *app) mcpServer(write bool) *mcp.Server {
 			if page < 1 || page > 10000 {
 				return nil, mcpPosts{}, errors.New("page must be between 1 and 10000")
 			}
-			items, more, err := a.listPosts(ctx, false, page)
+			items, more, err := a.listPosts(ctx, page, postFilter{})
 			result := mcpPosts{Posts: items}
 			if more && page < 10000 {
 				result.NextPage = page + 1

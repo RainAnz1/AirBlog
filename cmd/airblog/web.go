@@ -4,28 +4,35 @@ import (
 	"bytes"
 	"database/sql"
 	"embed"
+	"encoding/json"
 	"errors"
 	"html/template"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 )
 
-//go:embed templates/*.html style.css
+//go:embed templates/*.html style.css assets/*
 var webFiles embed.FS
 
 type view struct {
 	Title, Section, Error, Notice string
 	Post                          post
 	Posts                         []post
+	Featured                      *post
+	Archive                       bool
+	Query, Status                 string
+	Year                          int
 	Content                       template.HTML
 	Form                          postInput
 	Schedule, Zone                string
-	Prev, Next                    int
+	Prev, Next                    string
 	Stats                         siteStats
 	Visits                        []visit
 	FilterIP, FilterPath          string
@@ -35,9 +42,14 @@ type view struct {
 
 func (a *app) routes() http.Handler {
 	mux := http.NewServeMux()
+	assets, err := fs.Sub(webFiles, "assets")
+	if err != nil {
+		panic(err)
+	}
 	mux.HandleFunc("GET /{$}", a.home)
 	mux.HandleFunc("GET /posts/{slug}", a.readPost)
 	mux.Handle("GET /style.css", http.FileServerFS(webFiles))
+	mux.Handle("GET /assets/{filename}", http.StripPrefix("/assets/", http.FileServerFS(assets)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := a.db.PingContext(r.Context()); err != nil {
 			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
@@ -55,6 +67,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /admin/posts/{id}", a.requireAdmin(a.editPost))
 	mux.HandleFunc("POST /admin/posts/save", a.requireAdmin(a.submitPost))
 	mux.HandleFunc("POST /admin/posts/import", a.requireAdmin(a.importPost))
+	mux.HandleFunc("POST /admin/posts/preview", a.requireAdmin(a.previewPost))
 	mux.HandleFunc("GET /admin/traffic", a.requireAdmin(a.traffic))
 	mux.HandleFunc("GET /admin/agents", a.requireAdmin(a.agentPage))
 	mux.HandleFunc("POST /admin/agents", a.requireAdmin(a.issueAgent))
@@ -64,7 +77,7 @@ func (a *app) routes() http.Handler {
 	protected := http.NewCrossOriginProtection().Handler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self' https:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' https:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
 		if strings.HasPrefix(r.URL.Path, "/admin") || r.URL.Path == "/mcp" {
@@ -89,7 +102,7 @@ func (a *app) routes() http.Handler {
 
 func (a *app) templates() *template.Template {
 	return template.Must(template.New("").Funcs(template.FuncMap{
-		"date":  func(t time.Time) string { return t.In(a.zone).Format("2006-01-02") },
+		"date":  func(t time.Time) string { return t.In(a.zone).Format("2006 年 01 月 02 日") },
 		"stamp": func(t time.Time) string { return t.In(a.zone).Format("2006-01-02 15:04") },
 		"status": func(s string) string {
 			return map[string]string{"draft": "草稿", "scheduled": "定时发布", "published": "已发布"}[s]
@@ -98,6 +111,10 @@ func (a *app) templates() *template.Template {
 }
 
 func (a *app) render(w http.ResponseWriter, code int, name string, data view) bool {
+	data.Year = a.now().In(a.zone).Year()
+	if name == "login" {
+		data.Section = "login"
+	}
 	var output bytes.Buffer
 	if err := a.webTemplates.ExecuteTemplate(&output, name, data); err != nil {
 		a.internalError(w, err)
@@ -123,23 +140,70 @@ func pageNumber(value string) int {
 }
 
 func (a *app) postListing(w http.ResponseWriter, r *http.Request, code int, data view, public bool) {
-	page := pageNumber(r.URL.Query().Get("page"))
-	items, more, err := a.listPosts(r.Context(), public, page)
+	params := r.URL.Query()
+	page := pageNumber(params.Get("page"))
+	data.Query = strings.TrimSpace(params.Get("q"))
+	if len([]rune(data.Query)) > 150 {
+		http.Error(w, "搜索词不能超过 150 个字符。", http.StatusBadRequest)
+		return
+	}
+	data.Archive = public && params.Get("archive") == "1"
+	if !public {
+		switch status := params.Get("status"); status {
+		case "published", "scheduled", "draft":
+			data.Status = status
+		}
+	}
+	items, more, err := a.listPosts(r.Context(), page, postFilter{Public: public, Query: data.Query, Status: data.Status})
 	if err != nil {
 		a.internalError(w, err)
 		return
 	}
+	pageLink := func(number int) string {
+		values := url.Values{"page": {strconv.Itoa(number)}}
+		if data.Query != "" {
+			values.Set("q", data.Query)
+		}
+		if data.Status != "" {
+			values.Set("status", data.Status)
+		}
+		if data.Archive {
+			values.Set("archive", "1")
+		}
+		if public {
+			return "/?" + values.Encode()
+		}
+		return "/admin/?" + values.Encode()
+	}
 	if page > 1 {
-		data.Prev = page - 1
+		data.Prev = pageLink(page - 1)
 	}
 	if more && page < 10000 {
-		data.Next = page + 1
+		data.Next = pageLink(page + 1)
 	}
-	data.Posts = items
 	name := "adminPosts"
 	if public {
 		name = "home"
+		switch {
+		case data.Query != "":
+			data.Title = "搜索结果"
+		case data.Archive:
+			data.Title = "文章归档"
+		case page == 1 && len(items) > 0:
+			data.Featured, items = &items[0], items[1:]
+			data.Featured.summarize()
+		}
+		if !data.Archive {
+			defaults := []string{"/assets/notebook.webp", "/assets/assistant.webp"}
+			for i := range items {
+				items[i].summarize()
+				if items[i].Cover == "" && i < len(defaults) {
+					items[i].Cover = defaults[i]
+				}
+			}
+		}
 	}
+	data.Posts = items
 	if a.render(w, code, name, data) && public {
 		a.recordView(r, "/")
 	}
@@ -171,6 +235,21 @@ func (a *app) readPost(w http.ResponseWriter, r *http.Request) {
 
 func (a *app) adminPosts(w http.ResponseWriter, r *http.Request) {
 	a.postListing(w, r, http.StatusOK, view{Title: "文章", Section: "posts"}, false)
+}
+
+func (a *app) previewPost(w http.ResponseWriter, r *http.Request) {
+	source, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMarkdown))
+	if err != nil {
+		http.Error(w, "无法读取正文，请检查文件大小。", http.StatusBadRequest)
+		return
+	}
+	body, err := renderMarkdown(string(source))
+	if err != nil {
+		a.internalError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 func (a *app) editPost(w http.ResponseWriter, r *http.Request) {
@@ -230,8 +309,11 @@ func (a *app) submitPost(w http.ResponseWriter, r *http.Request) {
 	item, err := a.savePost(r.Context(), input)
 	if err != nil {
 		if code, known := postError(err); known {
+			if id > 0 {
+				item, _ = a.getPost(r.Context(), id)
+			}
 			a.render(w, code, "edit", view{Title: "保存文章", Section: "posts", Error: err.Error(),
-				Form: input, Schedule: schedule, Zone: a.zone.String()})
+				Post: item, Form: input, Schedule: schedule, Zone: a.zone.String()})
 		} else {
 			a.internalError(w, err)
 		}

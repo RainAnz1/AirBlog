@@ -2,17 +2,66 @@ package main
 
 import (
 	"bytes"
+	"html"
 	"html/template"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/text"
 	"go.yaml.in/yaml/v3"
 )
 
 var markdownRenderer = goldmark.New(goldmark.WithExtensions(extension.GFM))
+
+// Use the first prose paragraph and image in the bounded listing fragment.
+// Keep these as ordinary strings so html/template escapes both independently.
+func (p *post) summarize() {
+	source := []byte(p.Markdown)
+	p.Markdown = ""
+	doc := markdownRenderer.Parser().Parse(text.NewReader(source))
+	var paragraph strings.Builder
+	var reading bool
+	_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if node.Kind() == ast.KindParagraph {
+			reading = entering && p.Excerpt == ""
+			if !entering && p.Excerpt == "" {
+				line := html.UnescapeString(strings.Join(strings.Fields(paragraph.String()), " "))
+				if runes := []rune(line); len(runes) > 140 {
+					line = string(runes[:140]) + "…"
+				}
+				p.Excerpt = line
+			}
+		}
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch n := node.(type) {
+		case *ast.Image:
+			if u, err := url.Parse(string(n.Destination)); err == nil && p.Cover == "" &&
+				((u.Scheme == "https" && u.Host != "") || strings.HasPrefix(u.String(), "/assets/")) {
+				p.Cover = u.String()
+			}
+			return ast.WalkSkipChildren, nil
+		case *ast.Text:
+			if reading {
+				paragraph.Write(n.Value(source))
+				if n.SoftLineBreak() || n.HardLineBreak() {
+					paragraph.WriteByte(' ')
+				}
+			}
+		case *ast.String:
+			if reading {
+				paragraph.Write(n.Value)
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+}
 
 func renderMarkdown(source string) (template.HTML, error) {
 	var html bytes.Buffer

@@ -29,6 +29,8 @@ type post struct {
 	UpdatedAt time.Time  `json:"updated_at"`
 	Revision  int64      `json:"revision"`
 	Status    string     `json:"status"`
+	Excerpt   string     `json:"-"`
+	Cover     string     `json:"-"`
 }
 
 type postInput struct {
@@ -139,16 +141,37 @@ func (a *app) publicPost(ctx context.Context, slug string) (post, error) {
 		"SELECT "+postColumns+" FROM posts WHERE slug = ? AND publish_at <= ?", slug, now.Unix()), now)
 }
 
-func (a *app) listPosts(ctx context.Context, public bool, page int) ([]post, bool, error) {
-	const columns = "SELECT id, title, slug, '', publish_at, updated_at, revision FROM posts "
+type postFilter struct {
+	Public        bool
+	Query, Status string
+}
+
+func (a *app) listPosts(ctx context.Context, page int, filter postFilter) ([]post, bool, error) {
 	now := a.now()
-	offset := (page - 1) * pageSize
-	query := columns + "ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?"
-	args := []any{pageSize + 1, offset}
-	if public {
-		query = columns + "WHERE publish_at <= ? ORDER BY publish_at DESC, id DESC LIMIT ? OFFSET ?"
-		args = append([]any{now.Unix()}, args...)
+	// Limit the amount of Markdown read for extracts. Admin and MCP listings need none.
+	body, order := "''", "updated_at"
+	if filter.Public {
+		body, order = "substr(markdown, 1, 1500)", "publish_at"
+		filter.Status = "published"
 	}
+	query := "SELECT id, title, slug, " + body + ", publish_at, updated_at, revision FROM posts WHERE 1=1"
+	var args []any
+	switch filter.Status {
+	case "published":
+		query += " AND publish_at <= ?"
+		args = append(args, now.Unix())
+	case "scheduled":
+		query += " AND publish_at > ?"
+		args = append(args, now.Unix())
+	case "draft":
+		query += " AND publish_at IS NULL"
+	}
+	if filter.Query != "" {
+		query += " AND instr(lower(title), lower(?)) > 0"
+		args = append(args, filter.Query)
+	}
+	query += " ORDER BY " + order + " DESC, id DESC LIMIT ? OFFSET ?"
+	args = append(args, pageSize+1, (page-1)*pageSize)
 	rows, err := a.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, false, err
