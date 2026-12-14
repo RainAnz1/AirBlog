@@ -1,0 +1,327 @@
+package main
+
+import (
+	"bytes"
+	"database/sql"
+	"embed"
+	"errors"
+	"html/template"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+)
+
+//go:embed templates/*.html style.css
+var webFiles embed.FS
+
+type view struct {
+	Title, Section, Error, Notice string
+	Post                          post
+	Posts                         []post
+	Content                       template.HTML
+	Form                          postInput
+	Schedule, Zone                string
+	Prev, Next                    int
+	Stats                         siteStats
+	Visits                        []visit
+	FilterIP, FilterPath          string
+	Agents                        []agent
+	AgentToken                    string
+}
+
+func (a *app) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", a.home)
+	mux.HandleFunc("GET /posts/{slug}", a.readPost)
+	mux.Handle("GET /style.css", http.FileServerFS(webFiles))
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if err := a.db.PingContext(r.Context()); err != nil {
+			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		io.WriteString(w, "ok\n")
+	})
+	mux.HandleFunc("GET /admin/login", func(w http.ResponseWriter, r *http.Request) {
+		a.render(w, http.StatusOK, "login", view{Title: "登录"})
+	})
+	mux.HandleFunc("POST /admin/login", a.login)
+	mux.HandleFunc("POST /admin/logout", a.requireAdmin(a.logout))
+	mux.HandleFunc("GET /admin/{$}", a.requireAdmin(a.adminPosts))
+	mux.HandleFunc("GET /admin/posts/new", a.requireAdmin(a.editPost))
+	mux.HandleFunc("GET /admin/posts/{id}", a.requireAdmin(a.editPost))
+	mux.HandleFunc("POST /admin/posts/save", a.requireAdmin(a.submitPost))
+	mux.HandleFunc("POST /admin/posts/import", a.requireAdmin(a.importPost))
+	mux.HandleFunc("GET /admin/traffic", a.requireAdmin(a.traffic))
+	mux.HandleFunc("GET /admin/agents", a.requireAdmin(a.agentPage))
+	mux.HandleFunc("POST /admin/agents", a.requireAdmin(a.issueAgent))
+	mux.HandleFunc("POST /admin/agents/{id}/revoke", a.requireAdmin(a.revokeAgent))
+	mux.Handle("/mcp", a.mcpHandler())
+
+	protected := http.NewCrossOriginProtection().Handler(mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self' https:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "same-origin")
+		if strings.HasPrefix(r.URL.Path, "/admin") || r.URL.Path == "/mcp" {
+			h.Set("Cache-Control", "no-store")
+			h.Set("X-Robots-Tag", "noindex")
+		}
+		if r.Method == http.MethodPost {
+			maxBody := int64(2 << 20)
+			switch r.URL.Path {
+			case "/mcp":
+				maxBody = 4 << 20
+			case "/admin/posts/import":
+				maxBody = maxMarkdown + (32 << 10)
+			case "/admin/login", "/admin/agents":
+				maxBody = 8 << 10
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		}
+		protected.ServeHTTP(w, r)
+	})
+}
+
+func (a *app) templates() *template.Template {
+	return template.Must(template.New("").Funcs(template.FuncMap{
+		"date":  func(t time.Time) string { return t.In(a.zone).Format("2006-01-02") },
+		"stamp": func(t time.Time) string { return t.In(a.zone).Format("2006-01-02 15:04") },
+		"status": func(s string) string {
+			return map[string]string{"draft": "草稿", "scheduled": "定时发布", "published": "已发布"}[s]
+		},
+	}).ParseFS(webFiles, "templates/*.html"))
+}
+
+func (a *app) render(w http.ResponseWriter, code int, name string, data view) bool {
+	var output bytes.Buffer
+	if err := a.webTemplates.ExecuteTemplate(&output, name, data); err != nil {
+		a.internalError(w, err)
+		return false
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(code)
+	_, err := w.Write(output.Bytes())
+	return err == nil
+}
+
+func (a *app) internalError(w http.ResponseWriter, err error) {
+	slog.Error("AirBlog request", "error", err)
+	http.Error(w, "请求处理失败，请稍后重试。", http.StatusInternalServerError)
+}
+
+func pageNumber(value string) int {
+	page, err := strconv.Atoi(value)
+	if err != nil || page < 1 || page > 10000 {
+		return 1
+	}
+	return page
+}
+
+func (a *app) postListing(w http.ResponseWriter, r *http.Request, code int, data view, public bool) {
+	page := pageNumber(r.URL.Query().Get("page"))
+	items, more, err := a.listPosts(r.Context(), public, page)
+	if err != nil {
+		a.internalError(w, err)
+		return
+	}
+	if page > 1 {
+		data.Prev = page - 1
+	}
+	if more && page < 10000 {
+		data.Next = page + 1
+	}
+	data.Posts = items
+	name := "adminPosts"
+	if public {
+		name = "home"
+	}
+	if a.render(w, code, name, data) && public {
+		a.recordView(r, "/")
+	}
+}
+
+func (a *app) home(w http.ResponseWriter, r *http.Request) {
+	a.postListing(w, r, http.StatusOK, view{}, true)
+}
+
+func (a *app) readPost(w http.ResponseWriter, r *http.Request) {
+	item, err := a.publicPost(r.Context(), r.PathValue("slug"))
+	if errors.Is(err, sql.ErrNoRows) {
+		a.render(w, http.StatusNotFound, "missing", view{Title: "文章未找到"})
+		return
+	}
+	if err != nil {
+		a.internalError(w, err)
+		return
+	}
+	body, err := renderMarkdown(item.Markdown)
+	if err != nil {
+		a.internalError(w, err)
+		return
+	}
+	if a.render(w, http.StatusOK, "post", view{Title: item.Title, Post: item, Content: body}) {
+		a.recordView(r, "/posts/"+item.Slug)
+	}
+}
+
+func (a *app) adminPosts(w http.ResponseWriter, r *http.Request) {
+	a.postListing(w, r, http.StatusOK, view{Title: "文章", Section: "posts"}, false)
+}
+
+func (a *app) editPost(w http.ResponseWriter, r *http.Request) {
+	data := view{Title: "新建文章", Section: "posts", Zone: a.zone.String()}
+	if r.PathValue("id") != "" {
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		item, err := a.getPost(r.Context(), id)
+		if errors.Is(err, sql.ErrNoRows) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			a.internalError(w, err)
+			return
+		}
+		data.Title, data.Post = "编辑文章", item
+		data.Form = postInput{ID: item.ID, Revision: item.Revision, Title: item.Title, Slug: item.Slug, Markdown: item.Markdown}
+		if item.Status == "scheduled" {
+			data.Schedule = item.PublishAt.In(a.zone).Format("2006-01-02T15:04")
+		}
+		if r.URL.Query().Get("saved") == "1" {
+			data.Notice = "文章已保存。"
+		}
+	}
+	a.render(w, http.StatusOK, "edit", data)
+}
+
+func postError(err error) (int, bool) {
+	var invalid validationError
+	switch {
+	case errors.As(err, &invalid):
+		return http.StatusUnprocessableEntity, true
+	case errors.Is(err, errPostChanged), errors.Is(err, errSlugTaken):
+		return http.StatusConflict, true
+	default:
+		return 0, false
+	}
+}
+
+func (a *app) submitPost(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "无法读取表单。", http.StatusBadRequest)
+		return
+	}
+	form := r.PostForm
+	id, idErr := strconv.ParseInt(form.Get("id"), 10, 64)
+	revision, revErr := strconv.ParseInt(form.Get("revision"), 10, 64)
+	if idErr != nil || revErr != nil {
+		http.Error(w, "文章 ID 或版本无效。", http.StatusBadRequest)
+		return
+	}
+	input := postInput{ID: id, Revision: revision, Title: form.Get("title"), Slug: form.Get("slug"), Markdown: form.Get("markdown"), Publication: form.Get("publication")}
+	schedule := form.Get("schedule")
+	if ts, err := time.ParseInLocation("2006-01-02T15:04", schedule, a.zone); err == nil && ts.Format("2006-01-02T15:04") == schedule {
+		input.Schedule = ts.Format(time.RFC3339)
+	}
+	item, err := a.savePost(r.Context(), input)
+	if err != nil {
+		if code, known := postError(err); known {
+			a.render(w, code, "edit", view{Title: "保存文章", Section: "posts", Error: err.Error(),
+				Form: input, Schedule: schedule, Zone: a.zone.String()})
+		} else {
+			a.internalError(w, err)
+		}
+		return
+	}
+	http.Redirect(w, r, "/admin/posts/"+strconv.FormatInt(item.ID, 10)+"?saved=1", http.StatusSeeOther)
+}
+
+func (a *app) importPost(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseMultipartForm(maxMarkdown + (32 << 10)); err != nil {
+		a.postListing(w, r, http.StatusBadRequest, view{Title: "文章", Section: "posts", Error: "无法读取文件，请检查格式和大小。"}, false)
+		return
+	}
+	defer r.MultipartForm.RemoveAll()
+	file, info, err := r.FormFile("file")
+	if err != nil {
+		a.postListing(w, r, http.StatusBadRequest, view{Title: "文章", Section: "posts", Error: "请选择要导入的 Markdown 文件。"}, false)
+		return
+	}
+	defer file.Close()
+	text, err := io.ReadAll(io.LimitReader(file, maxMarkdown+1))
+	if err != nil {
+		a.internalError(w, err)
+		return
+	}
+	input, err := parseMarkdown(info.Filename, string(text))
+	if err != nil {
+		a.postListing(w, r, http.StatusUnprocessableEntity, view{Title: "文章", Section: "posts", Error: err.Error()}, false)
+		return
+	}
+	a.render(w, http.StatusOK, "edit", view{Title: "导入文章", Section: "posts", Form: input,
+		Zone: a.zone.String(), Notice: "Markdown 已解析。检查内容后保存为草稿或发布。"})
+}
+
+func (a *app) traffic(w http.ResponseWriter, r *http.Request) {
+	ip, path := strings.TrimSpace(r.URL.Query().Get("ip")), strings.TrimSpace(r.URL.Query().Get("path"))
+	if address, err := netip.ParseAddr(ip); err == nil {
+		ip = address.Unmap().String()
+	}
+	stats, err := a.visitStats(r.Context())
+	if err != nil {
+		a.internalError(w, err)
+		return
+	}
+	visits, err := a.recentVisits(r.Context(), ip, path)
+	if err != nil {
+		a.internalError(w, err)
+		return
+	}
+	a.render(w, http.StatusOK, "traffic", view{Title: "访问统计", Section: "traffic", Stats: stats,
+		Visits: visits, FilterIP: ip, FilterPath: path})
+}
+
+func (a *app) renderAgents(w http.ResponseWriter, r *http.Request, code int, data view) {
+	agents, err := a.listAgents(r.Context())
+	if err != nil {
+		a.internalError(w, err)
+		return
+	}
+	data.Title, data.Section, data.Agents = "Agent 管理", "agents", agents
+	a.render(w, code, "agents", data)
+}
+
+func (a *app) agentPage(w http.ResponseWriter, r *http.Request) {
+	a.renderAgents(w, r, http.StatusOK, view{})
+}
+
+func (a *app) issueAgent(w http.ResponseWriter, r *http.Request) {
+	token, err := a.createAgent(r.Context(), r.PostFormValue("name"), r.PostFormValue("permission"))
+	if err != nil {
+		var invalid validationError
+		if errors.As(err, &invalid) {
+			a.renderAgents(w, r, http.StatusUnprocessableEntity, view{Error: err.Error()})
+		} else {
+			a.internalError(w, err)
+		}
+		return
+	}
+	a.renderAgents(w, r, http.StatusCreated, view{AgentToken: token})
+}
+
+func (a *app) revokeAgent(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		http.NotFound(w, r)
+		return
+	}
+	if _, err := a.db.ExecContext(r.Context(), "UPDATE agents SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", a.now().Unix(), id); err != nil {
+		a.internalError(w, err)
+		return
+	}
+	http.Redirect(w, r, "/admin/agents", http.StatusSeeOther)
+}

@@ -1,0 +1,60 @@
+{{define "head"}}<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{if .Title}}{{.Title}} · {{end}}AirBlog</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+{{end}}
+
+{{define "publicNav"}}
+<header class="site-header">
+  <a class="wordmark" href="/">AirBlog<span>.</span></a>
+  <nav aria-label="博客导航"><a href="/">文章</a><a href="/admin/">管理</a></nav>
+</header>
+{{end}}
+
+{{define "paging"}}
+{{if or .Prev .Next}}<nav class="pagination" aria-label="分页">
+  {{if .Prev}}<a rel="prev" href="?page={{.Prev}}">上一页</a>{{end}}
+  {{if .Next}}<a rel="next" href="?page={{.Next}}">下一页</a>{{end}}
+</nav>{{end}}
+{{end}}
+
+{{define "home"}}{{template "head" .}}
+<body class="public"><div class="public-shell">
+  {{template "publicNav" .}}
+  <main>
+    <h1 class="public-title">文章</h1>
+    {{if .Posts}}
+      <ul class="post-list">
+        {{range .Posts}}<li><a href="/posts/{{.Slug}}">{{.Title}}</a>
+          <time datetime="{{.PublishAt.Format `2006-01-02T15:04:05Z07:00`}}">{{date .PublishAt}}</time>
+        </li>{{end}}
+      </ul>
+    {{else}}<p class="empty">这里还没有文章。</p>{{end}}
+    {{template "paging" .}}
+  </main>
+</div></body></html>{{end}}
+
+{{define "post"}}{{template "head" .}}
+<body class="public"><div class="public-shell">
+  {{template "publicNav" .}}
+  <main>
+    <article>
+      <header class="post-heading">
+        <time datetime="{{.Post.PublishAt.Format `2006-01-02T15:04:05Z07:00`}}">{{date .Post.PublishAt}}</time>
+        <h1 class="public-title">{{.Post.Title}}</h1>
+      </header>
+      <div class="prose">{{.Content}}</div>
+    </article>
+    <a class="back-link" href="/">← 返回文章</a>
+  </main>
+</div></body></html>{{end}}
+
+{{define "missing"}}{{template "head" .}}
+<body class="public"><div class="public-shell">
+  {{template "publicNav" .}}
+  <main><h1 class="public-title">文章未找到</h1><a class="back-link" href="/">← 返回文章</a></main>
+</div></body></html>{{end}}

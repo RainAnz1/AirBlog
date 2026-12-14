@@ -2,9 +2,23 @@
 
 [简体中文](README.zh-CN.md)
 
-AirBlog is a lightweight blog project built from scratch. The goal is a small, easy-to-maintain blog for writing and publishing posts.
+AirBlog is a lightweight dynamic blog built with Go and SQLite. The web dashboard edits Markdown, imports files, publishes or schedules posts, and shows page views and visitor IPs. Agents can use the built-in MCP endpoint with their own access tokens.
 
-The project is in its initial planning stage. Requirements and design notes will be recorded in [`docs/`](docs/README.md).
+## Run locally
+
+Use Go 1.26 or later. When prompted, set an admin password of at least 12 characters.
+
+```sh
+printf 'AirBlog admin password: '
+read -rs AIRBLOG_ADMIN_PASSWORD
+printf '\n'
+export AIRBLOG_ADMIN_PASSWORD
+go run ./cmd/airblog
+```
+
+Open the [blog](http://127.0.0.1:8080/) or the [admin dashboard](http://127.0.0.1:8080/admin/). The database defaults to `data/airblog.sqlite3`.
+
+Create an agent in the dashboard to connect an MCP client to `http://127.0.0.1:8080/mcp` using Streamable HTTP and a Bearer token. See the [configuration and requirements](docs/initial-framework.md) for the Codex example and deployment settings.
 
 ## Contributing
 
