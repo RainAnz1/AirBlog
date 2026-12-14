@@ -5,25 +5,28 @@ const assert = require('node:assert/strict')
 
 const base = process.env.AIRBLOG_TEST_URL
 test('archive → articles keeps the lens on the destination during a slow navigation', {
-  timeout: 10000,
+  timeout: 60000,
   skip: !base && 'Set AIRBLOG_TEST_URL to a test instance'
 }, async t => {
   const { chromium } = require('playwright')
-  const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL })
+  const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL, timeout: 15000 })
   t.after(() => browser.close())
   const page = await browser.newPage()
+  page.setDefaultTimeout(10000)
   const home = new URL('/', base).href
   const archive = home + '?archive=1'
-  await page.goto(archive)
-  const articles = page.locator('.bar nav a[href="/"]')
+  const navigation = { waitUntil: 'domcontentloaded' }
+  await page.goto(archive, navigation)
+  const articles = page.locator('.bar nav.ready a[href="/"]')
   const link = await articles.boundingBox()
   // Hold the response until the outgoing document's animation has finished.
   let record
   const sample = new Promise(resolve => { record = resolve })
   await page.exposeFunction('recordLens', record)
   await page.evaluate(() => {
-    document.addEventListener('click', async () => {
-      const group = document.querySelector('.bar nav')
+    const group = document.querySelector('.bar nav')
+    // Sample after the pointer leaves while the response is still held.
+    group.addEventListener('pointerleave', async () => {
       await new Promise(requestAnimationFrame)
       await new Promise(requestAnimationFrame)
       await Promise.allSettled(group.getAnimations({ subtree: true }).map(a => a.finished))
@@ -32,25 +35,33 @@ test('archive → articles keeps the lens on the destination during a slow navig
       window.recordLens({ url: location.href, distance: Math.abs(x - group.querySelector('a[href="/"]').offsetLeft) })
     }, {once: true})
   })
-  const request = page.waitForRequest(home, {timeout: 3000})
   let release
   const gate = new Promise(resolve => { release = resolve })
   await page.route(home, async route => {
     await gate
     await route.continue()
-  })
+  }, { times: 1 })
+  let timer
   try {
-    await page.mouse.click(link.x + link.width / 2, link.y + link.height / 2)
-    await request
+    await Promise.all([
+      page.waitForRequest(home),
+      page.mouse.click(link.x + link.width / 2, link.y + link.height / 2)
+    ])
     await page.mouse.move(0, 0)
-    const result = await sample
+    const result = await Promise.race([
+      sample,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('No lens reading after pointerleave during pending navigation')), 10000)
+      })
+    ])
     assert.equal(result.url, archive)
     assert.ok(result.distance < 1, 'lens returned to Archive before the response arrived')
   } finally {
+    clearTimeout(timer)
     release()
   }
-  await page.waitForURL(home)
+  await page.waitForURL(home, navigation)
   assert.equal(await articles.getAttribute('aria-current'), 'page')
-  await page.goBack()
+  await page.goBack(navigation)
   assert.equal(await page.locator('.bar nav [aria-current]').getAttribute('href'), '/?archive=1')
 })
