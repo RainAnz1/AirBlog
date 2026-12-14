@@ -74,6 +74,9 @@ func TestTurnstileBoundaries(t *testing.T) {
 	for _, path := range []string{"/", "/?archive=1", "/?q=Members", "/posts/members"} {
 		w := get(path, nil, 200)
 		s := w.Body.String()
+		if strings.Contains(s, `href="/admin`) || strings.Contains(s, "后台登录") {
+			t.Errorf("unexpected admin link on visitor challenge at %s", path)
+		}
 		if !strings.Contains(s, `data-action="airblog_visit"`) || strings.Contains(s, "Members") || strings.Contains(s, "protected text") || strings.Contains(s, testSecret) ||
 			!strings.Contains(w.Header().Get("Cache-Control"), "no-store") || !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-src https://challenges.cloudflare.com") {
 			t.Errorf("unexpected gated page at %s", path)
