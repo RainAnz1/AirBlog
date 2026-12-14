@@ -112,7 +112,7 @@
 
 {{define "edit"}}{{template "head" .}}
 <body class="writing">
-<script src="/assets/editor.js" defer></script>
+<script src="{{asset "/assets/editor.js"}}" defer></script>
 <form id="editor" action="/admin/posts/save" method="post">
   <input type="hidden" name="id" value="{{.Form.ID}}"><input type="hidden" name="revision" value="{{.Form.Revision}}">
   <header class="editor-bar">

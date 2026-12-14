@@ -1,13 +1,44 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestAssetCaching(t *testing.T) {
+	a, _ := testApp(t)
+	handler := a.routes()
+	get := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		return send(t, handler, httptest.NewRequest("GET", path, nil), http.StatusOK)
+	}
+	home := get("/")
+	for _, path := range []string{"/assets/ui.js", "/style.css", "/assets/flight.webp", "/assets/icons.svg"} {
+		plain := get(path)
+		hash := sha256.Sum256(plain.Body.Bytes())
+		versioned := fmt.Sprintf("%s?v=%x", path, hash[:10])
+		if !strings.Contains(home.Body.String(), versioned) {
+			t.Errorf("home missing versioned URL %s", versioned)
+		}
+		if !strings.Contains(get(versioned).Header().Get("Cache-Control"), "immutable") {
+			t.Errorf("current asset not cacheable: %s", versioned)
+		}
+		for _, reply := range []*httptest.ResponseRecorder{plain, get(path + "?v=stale")} {
+			if strings.Contains(reply.Header().Get("Cache-Control"), "immutable") {
+				t.Errorf("invalid version cached for %s", path)
+			}
+		}
+	}
+	if strings.Contains(home.Header().Get("Cache-Control"), "immutable") || get("/admin/login").Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("asset caching must not apply to HTML")
+	}
+}
 
 func TestArticleDiscovery(t *testing.T) {
 	a, _ := testApp(t)

@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"html/template"
@@ -20,6 +22,31 @@ import (
 
 //go:embed templates/*.html style.css assets/*
 var webFiles embed.FS
+
+// Only URLs with the current file's content hash can be cached across releases.
+var assetURLs = func() map[string]string {
+	names, err := fs.Glob(webFiles, "assets/*")
+	if err != nil {
+		panic(err)
+	}
+	urls := make(map[string]string, len(names)+1)
+	for _, name := range append(names, "style.css") {
+		data, err := webFiles.ReadFile(name)
+		if err != nil {
+			panic(err)
+		}
+		hash := sha256.Sum256(data)
+		urls["/"+name] = "/" + name + "?v=" + hex.EncodeToString(hash[:10])
+	}
+	return urls
+}()
+
+func assetURL(path string) string {
+	if versioned, ok := assetURLs[path]; ok {
+		return versioned
+	}
+	return path
+}
 
 type view struct {
 	Title, Section, Error, Notice string
@@ -83,6 +110,8 @@ func (a *app) routes() http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/admin") || r.URL.Path == "/mcp" {
 			h.Set("Cache-Control", "no-store")
 			h.Set("X-Robots-Tag", "noindex")
+		} else if versioned, ok := assetURLs[r.URL.Path]; ok && versioned == r.URL.RequestURI() {
+			h.Set("Cache-Control", "public, max-age=31536000, immutable")
 		}
 		if r.Method == http.MethodPost {
 			maxBody := int64(2 << 20)
@@ -102,6 +131,7 @@ func (a *app) routes() http.Handler {
 
 func (a *app) templates() *template.Template {
 	return template.Must(template.New("").Funcs(template.FuncMap{
+		"asset": assetURL,
 		"date":  func(t time.Time) string { return t.In(a.zone).Format("2006 年 01 月 02 日") },
 		"stamp": func(t time.Time) string { return t.In(a.zone).Format("2006-01-02 15:04") },
 		"status": func(s string) string {

@@ -4,18 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{if .Title}}{{.Title}} · {{end}}AirBlog</title>
-  <link rel="icon" href="/assets/airblog.svg">
-  <script src="/assets/ui.js"></script>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="{{asset "/assets/airblog.svg"}}">
+  <script src="{{asset "/assets/ui.js"}}"></script>
+  <link rel="stylesheet" href="{{asset "/style.css"}}">
   {{if .Section}}
-    <link rel="stylesheet" href="/assets/admin.css">
-    <script src="/assets/admin.js" defer></script>
+    <link rel="stylesheet" href="{{asset "/assets/admin.css"}}">
+    <script src="{{asset "/assets/admin.js"}}" defer></script>
   {{end}}
 </head>
 {{end}}
 
-{{define "icon"}}<svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#{{.}}"></use></svg>{{end}}
-{{define "brand"}}<a class="wordmark" href="{{.}}"><img src="/assets/airblog.svg" alt="" width="36" height="33">AirBlog<span>.</span></a>{{end}}
+{{define "icon"}}<svg class="icon" aria-hidden="true"><use href="{{asset "/assets/icons.svg"}}#{{.}}"></use></svg>{{end}}
+{{define "brand"}}<a class="wordmark" href="{{.}}"><img src="{{asset "/assets/airblog.svg"}}" alt="" width="36" height="33">AirBlog<span>.</span></a>{{end}}
 {{define "theme"}}
 <button type="button" class="icon-button theme js-only" aria-label="切换深浅色" title="切换深浅色">
   {{template "icon" "Moon"}}{{template "icon" "Sun"}}
@@ -63,8 +63,8 @@
 {{define "date"}}<time datetime="{{.Format "2006-01-02T15:04:05Z07:00"}}">{{date .}}</time>{{end}}
 
 {{define "landscape"}}
-  <img class="landscape" src="/assets/flight.webp" width="1920" height="640" alt="" fetchpriority="high">
-  <script src="/assets/glass.js" defer></script>
+  <img class="landscape" src="{{asset "/assets/flight.webp"}}" width="1920" height="640" alt="" fetchpriority="high">
+  <script src="{{asset "/assets/glass.js"}}" defer></script>
 {{end}}
 
 {{define "feature"}}
@@ -102,7 +102,7 @@
           <a class="entry" href="/posts/{{.Slug}}">
             {{if $.Archive}}{{template "date" .PublishAt}}<h2>{{.Title}}</h2>
             {{else}}
-              {{if .Cover}}<div class="thumbnail"><img src="{{.Cover}}" loading="lazy" alt="" width="600" height="400"></div>{{end}}
+              {{if .Cover}}<div class="thumbnail"><img src="{{asset .Cover}}" loading="lazy" alt="" width="600" height="400"></div>{{end}}
               <div class="entry-body">
                 <h2>{{.Title}}</h2>
                 {{if .Excerpt}}<p class="summary">{{.Excerpt}}</p>{{end}}
