@@ -30,11 +30,13 @@ Go 的 `net/http` 与 `html/template` 提供路由和服务端渲染，模板、
 
 部署时可将二进制留在回环地址，由 HTTPS 反向代理保留站点的 `Host` 并转发客户端 IP。仅当请求来自已配置的可信代理时，AirBlog 才读取 `X-Forwarded-For`。`/healthz` 提供数据库连通性检查。
 
-```sh
-mkdir -p build
-CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o build/airblog ./cmd/airblog
-go test ./...
-```
+## GitHub Actions 构建
+
+在 Actions 中选择 [Build AirBlog](../.github/workflows/build.yml)，点击 Run workflow 并选择分支。工作流在 GitHub 托管的临时环境里校验依赖，运行 Go 检查、测试及浏览器导航回归测试。测试使用临时数据库和随机密码，无需配置生产凭据。
+
+成功后可下载 `airblog-linux-amd64-<提交 SHA>`，保留 7 天。压缩包中只有 `airblog` 和 `SHA256SUMS`。解压后可用 `sha256sum -c SHA256SUMS` 校验文件。构建不会登录服务器或部署。
+
+提交前请检查暂存的文件及内容。将真实配置、数据库、备份、访客记录和密钥保存在仓库外。工作流会拦截部分误提交的敏感文件，但不能清除已推送的 Git 历史。
 
 ## 可选的 Cloudflare Turnstile 人机验证
 

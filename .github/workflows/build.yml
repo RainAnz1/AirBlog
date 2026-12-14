@@ -1,0 +1,80 @@
+name: Build AirBlog
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check for private files and credentials
+        shell: bash
+        run: |
+          tracked_ignored=$(git ls-files --cached --ignored --exclude-per-directory=.gitignore)
+          if [[ -n "$tracked_ignored" ]]; then
+            echo "::error::A tracked file matches .gitignore. Review it privately before building."
+            exit 1
+          fi
+          # Suppress matches so the workflow log never quotes a detected key.
+          if git grep -qI -E \
+            -e '-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----' \
+            -e '0x4A[A-Za-z0-9_-]{15,}|ab_[A-Z2-7]{20,}|airblog_session=[A-Z2-7]{20,}' \
+            -e 'github_pat_[a-zA-Z0-9_]{30,}|gh[pousr]_[a-zA-Z0-9]{30,}' -- .; then
+            echo "::error::Possible credential in tracked files. Revoke it and review the repository privately."
+            exit 1
+          else
+            [[ $? == 1 ]]
+          fi
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+          cache: false
+
+      - name: Verify dependencies and run Go checks
+        run: |
+          go mod download
+          go mod verify
+          go vet -mod=readonly ./...
+          go test -mod=readonly -count=1 ./...
+          git diff --exit-code --quiet -- go.mod go.sum
+
+      - name: Build Linux amd64 binary
+        run: |
+          mkdir -p dist
+          go build -mod=readonly -trimpath -ldflags='-s -w' -o dist/airblog ./cmd/airblog
+
+      - name: Test navigation in Chrome with a temporary database
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-save --no-package-lock --no-audit --no-fund playwright@1.66.0
+          export AIRBLOG_TEST_URL=http://127.0.0.1:18080
+          AIRBLOG_ADDR=127.0.0.1:18080 AIRBLOG_DB="$RUNNER_TEMP/test.sqlite3" \
+            AIRBLOG_ADMIN_PASSWORD="$(openssl rand -hex 24)" ./dist/airblog &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 5 --retry-connrefused --retry-delay 1 "$AIRBLOG_TEST_URL/healthz"
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" CHROME_CHANNEL=chrome node --test tests/navigation.test.cjs
+
+      - name: Generate checksum
+        working-directory: dist
+        run: sha256sum airblog > SHA256SUMS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: airblog-linux-amd64-${{ github.sha }}
+          path: |
+            dist/airblog
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7

@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-//go:embed templates/*.html style.css assets/*
+//go:embed templates/*.html style.css assets/*.css assets/*.js assets/*.svg assets/*.webp
 var webFiles embed.FS
 
 // Only URLs with the current file's content hash can be cached across releases.
