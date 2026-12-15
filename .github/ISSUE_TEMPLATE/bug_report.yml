@@ -1,0 +1,41 @@
+name: Bug Report / 问题反馈
+description: Report a bug or unexpected behavior in AirBlog / 反馈 AirBlog 中的异常或缺陷
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please remove any passwords, session cookies, MCP tokens, Turnstile keys, or real visitor IPs before submitting.
+        提交前请务必移除密码、会话 Cookie、MCP 令牌、Turnstile 密钥或真实访客 IP 等敏感信息。
+  - type: textarea
+    id: summary
+    attributes:
+      label: Description / 问题描述
+      description: Clearly describe what went wrong. / 简明描述遇到的问题。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce / 复现步骤
+      placeholder: |
+        1. Start AirBlog with ...
+        2. Open ...
+        3. Click ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. Actual Behavior / 预期结果与实际结果
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment / 运行环境
+      description: OS, Go version, browser, reverse proxy (if any). / 操作系统、Go 版本、浏览器及反向代理（如有）。
+      placeholder: "macOS / Go 1.26 / Chrome"
+    validations:
+      required: false
