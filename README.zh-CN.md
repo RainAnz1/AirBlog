@@ -1,4 +1,10 @@
+<div align="center">
+
+<img src="cmd/airblog/assets/airblog.svg" alt="AirBlog" width="72" />
+
 # AirBlog
+
+**基于 Go 与 SQLite 构建的轻量级单文件动态个人博客系统。**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](go.mod)
@@ -7,7 +13,9 @@
 
 [English](README.md) · [需求与设计文档](docs/README.md) · [贡献指南](CONTRIBUTING.md) · [安全策略](SECURITY.md)
 
-**AirBlog** 是一个基于 **Go** 和 **SQLite** 构建的轻量级单文件动态个人博客系统。它在提供清爽阅读体验的同时，内置了 Web 管理后台、分片文章附件、轻量级访问统计、可选的 Cloudflare Turnstile 人机验证，以及面向 AI Agent 的原生 **MCP（Model Context Protocol）** 接口。
+</div>
+
+**AirBlog** 在提供清爽阅读体验的同时，内置了 Web 管理后台、分片文章附件、轻量级访问统计、可选的 Cloudflare Turnstile 人机验证，以及面向 AI Agent 的原生 **MCP（Model Context Protocol）** 接口。
 
 ---
 

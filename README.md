@@ -1,4 +1,10 @@
+<div align="center">
+
+<img src="cmd/airblog/assets/airblog.svg" alt="AirBlog" width="72" />
+
 # AirBlog
+
+**A lightweight, single-binary dynamic personal blog built with Go and SQLite.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](go.mod)
@@ -7,7 +13,9 @@
 
 [简体中文](README.zh-CN.md) · [Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-**AirBlog** is a lightweight, single-binary dynamic personal blog built with **Go** and **SQLite**. It combines a calm, distraction-free reading experience with a built-in Web admin dashboard, chunked file attachments, privacy-conscious traffic analytics, optional Cloudflare Turnstile protection, and a native **Model Context Protocol (MCP)** endpoint for AI agents.
+</div>
+
+**AirBlog** combines a calm, distraction-free reading experience with a built-in Web admin dashboard, chunked file attachments, privacy-conscious traffic analytics, optional Cloudflare Turnstile protection, and a native **Model Context Protocol (MCP)** endpoint for AI agents.
 
 ---
 
