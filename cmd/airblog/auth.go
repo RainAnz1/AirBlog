@@ -8,6 +8,8 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -57,22 +59,41 @@ func (a *app) setSessionCookie(w http.ResponseWriter, value string, maxAge int) 
 	})
 }
 
+// Only reopen known admin screens after sign-in. Do not carry search terms,
+// visitor IPs, download links or form submissions through the login page.
+func loginTarget(path string) string {
+	switch path {
+	case "/admin/agents", "/admin/traffic", "/admin/posts/new":
+		return path
+	}
+	if raw, ok := strings.CutPrefix(path, "/admin/posts/"); ok {
+		if id, err := strconv.ParseInt(raw, 10, 64); err == nil && id > 0 {
+			return "/admin/posts/" + strconv.FormatInt(id, 10)
+		}
+	}
+	return "/admin/"
+}
+
 func (a *app) login(w http.ResponseWriter, r *http.Request) {
 	password := sha256.Sum256([]byte(r.PostFormValue("password")))
+	target := loginTarget(r.PostFormValue("next"))
+	retry := func(code int, message string) {
+		a.render(w, code, "login", view{Title: "登录", LoginNext: target, Error: message})
+	}
 	now := a.now()
 	if !a.loginAttempts.allow(a.clientIP(r), now) {
-		a.render(w, http.StatusTooManyRequests, "login", view{Error: "登录尝试过多，请稍后再试。"})
+		retry(http.StatusTooManyRequests, "登录尝试过多，请稍后再试。")
 		return
 	}
 	keys := a.turnstile.active
 	if keys != nil {
 		if err := a.turnstile.verify(r.Context(), keys, r.PostFormValue("cf-turnstile-response"), loginAction); err != nil {
-			a.render(w, verificationStatus(err), "login", view{Title: "登录", Error: err.Error()})
+			retry(verificationStatus(err), err.Error())
 			return
 		}
 	}
 	if subtle.ConstantTimeCompare(password[:], a.adminPassword[:]) != 1 {
-		a.render(w, http.StatusUnauthorized, "login", view{Error: "密码有误，请重试。"})
+		retry(http.StatusUnauthorized, "密码有误，请重试。")
 		return
 	}
 	token := rand.Text()
@@ -86,7 +107,7 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 	if keys != nil {
 		a.allowVisit(w, keys)
 	}
-	http.Redirect(w, r, "/admin/", http.StatusSeeOther)
+	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
 func (a *app) logout(w http.ResponseWriter, r *http.Request) {
@@ -114,7 +135,14 @@ func (a *app) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 		}
-		http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
+		loginURL := "/admin/login"
+		if target := loginTarget(r.URL.Path); r.Method == http.MethodGet && target != "/admin/" {
+			loginURL += "?next=" + url.QueryEscape(target)
+		} else if r.Pattern == "POST /admin/agents/{id}/revoke" {
+			// After an expired session, return to the list for a fresh decision.
+			loginURL += "?next=" + url.QueryEscape("/admin/agents")
+		}
+		http.Redirect(w, r, loginURL, http.StatusSeeOther)
 	}
 }
 
@@ -122,11 +150,12 @@ type agent struct {
 	ID         int64
 	Name       string
 	Permission string
-	Revoked    bool
+	CreatedAt  time.Time
+	RevokedAt  *time.Time
 }
 
 func (a *app) listAgents(ctx context.Context) ([]agent, error) {
-	rows, err := a.db.QueryContext(ctx, `SELECT id, name, permission, revoked_at IS NOT NULL
+	rows, err := a.db.QueryContext(ctx, `SELECT id, name, permission, created_at, revoked_at
 		FROM agents ORDER BY revoked_at IS NOT NULL, id DESC`)
 	if err != nil {
 		return nil, err
@@ -135,24 +164,41 @@ func (a *app) listAgents(ctx context.Context) ([]agent, error) {
 	var agents []agent
 	for rows.Next() {
 		var item agent
-		if err := rows.Scan(&item.ID, &item.Name, &item.Permission, &item.Revoked); err != nil {
+		var created int64
+		var revoked sql.NullInt64
+		if err := rows.Scan(&item.ID, &item.Name, &item.Permission, &created, &revoked); err != nil {
 			return nil, err
+		}
+		item.CreatedAt = time.Unix(created, 0).UTC()
+		if revoked.Valid {
+			at := time.Unix(revoked.Int64, 0).UTC()
+			item.RevokedAt = &at
 		}
 		agents = append(agents, item)
 	}
 	return agents, rows.Err()
 }
 
-func (a *app) createAgent(ctx context.Context, name, permission string) (string, error) {
+// The plaintext secret exists only in the issuance response, never in agent
+// list entries. Use the inserted row's ID even when names are identical.
+type agentReceipt struct {
+	ID                      int64
+	Name, Permission, Token string
+}
+
+func (a *app) createAgent(ctx context.Context, name, permission string) (agentReceipt, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 80 {
-		return "", validationError("Agent 名称需要 1–80 个字符")
+		return agentReceipt{}, validationError("Agent 名称需要 1–80 个字符")
 	}
 	if permission != "read" && permission != "write" {
-		return "", validationError("请选择 Agent 权限")
+		return agentReceipt{}, validationError("请选择 Agent 权限")
 	}
-	token := "ab_" + rand.Text()
-	_, err := a.db.ExecContext(ctx, "INSERT INTO agents (name, permission, digest, created_at) VALUES (?, ?, ?, ?)",
-		name, permission, tokenDigest(token), a.now().Unix())
-	return token, err
+	receipt := agentReceipt{Name: name, Permission: permission, Token: "ab_" + rand.Text()}
+	err := a.db.QueryRowContext(ctx, "INSERT INTO agents (name, permission, digest, created_at) VALUES (?, ?, ?, ?) RETURNING id",
+		name, permission, tokenDigest(receipt.Token), a.now().Unix()).Scan(&receipt.ID)
+	if err != nil {
+		return agentReceipt{}, err
+	}
+	return receipt, nil
 }

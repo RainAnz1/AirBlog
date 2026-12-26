@@ -166,7 +166,7 @@ func TestMCPAgentPermissionsAndPublishing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	readonly := connectMCP(t, ctx, server.URL+"/mcp", readToken)
+	readonly := connectMCP(t, ctx, server.URL+"/mcp", readToken.Token)
 	tools, err := readonly.ListTools(ctx, nil)
 	if err != nil || len(tools.Tools) != 3 {
 		t.Fatalf("read-only tools: %+v, %v", tools, err)
@@ -175,7 +175,7 @@ func TestMCPAgentPermissionsAndPublishing(t *testing.T) {
 	if err == nil && !result.IsError {
 		t.Fatal("read-only agent accessed a write tool")
 	}
-	writer := connectMCP(t, ctx, server.URL+"/mcp", writeToken)
+	writer := connectMCP(t, ctx, server.URL+"/mcp", writeToken.Token)
 	result, err = writer.CallTool(ctx, &mcp.CallToolParams{Name: "import_markdown", Arguments: mcpImport{
 		Filename: "agent-note.md", Markdown: "# Agent note\n\nHello from MCP.",
 	}})
@@ -197,11 +197,98 @@ func TestMCPAgentPermissionsAndPublishing(t *testing.T) {
 		t.Fatalf("MCP publish: %+v, %v", result, err)
 	}
 	send(t, handler, httptest.NewRequest(http.MethodGet, "/posts/agent-note", nil), http.StatusOK)
+	published, err := a.getPost(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := postInput{ID: published.ID, Revision: published.Revision, Title: "Renamed note", Markdown: "Edited from MCP."}
+	result, err = writer.CallTool(ctx, &mcp.CallToolParams{Name: "save_post", Arguments: edit})
+	if err != nil || result.IsError {
+		t.Fatalf("MCP edit without slug: %+v, %v", result, err)
+	}
+	result, err = writer.CallTool(ctx, &mcp.CallToolParams{Name: "set_publication", Arguments: mcpPublication{
+		ID: published.ID, Revision: published.Revision, Action: "draft",
+	}})
+	if err != nil || !result.IsError {
+		t.Fatalf("expected a stale revision error: %+v, %v", result, err)
+	}
+	current, err := a.publicPost(ctx, "agent-note")
+	if err != nil || current.ID != published.ID || current.Revision != published.Revision+1 ||
+		current.Title != edit.Title || current.Markdown != edit.Markdown {
+		t.Fatalf("edited post at original URL: %+v, %v", current, err)
+	}
+	if _, err := a.savePost(ctx, postInput{Title: "Draft copy", Slug: "agent-note-copy"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		input mcpPage
+		want  []string
+	}{
+		{mcpPage{Page: 1}, []string{"agent-note-copy", "agent-note"}},
+		{mcpPage{Page: 2}, nil},
+		{mcpPage{Query: "  Renamed  "}, []string{"agent-note"}},
+		{mcpPage{Query: "agent", Status: "draft"}, []string{"agent-note-copy"}},
+		{mcpPage{Query: "/posts/agent-note"}, []string{"agent-note"}},
+		{mcpPage{Query: " " + strings.Repeat("文", 150) + " "}, nil},
+	} {
+		result, err := readonly.CallTool(ctx, &mcp.CallToolParams{Name: "list_posts", Arguments: tc.input})
+		if err != nil || result.IsError {
+			t.Fatalf("list_posts(%+v): %+v, %v", tc.input, result, err)
+		}
+		raw, err := json.Marshal(result.StructuredContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var listed mcpPosts
+		if err := json.Unmarshal(raw, &listed); err != nil || len(listed.Posts) != len(tc.want) {
+			t.Fatalf("unexpected list_posts(%+v) result: %s, %v", tc.input, raw, err)
+		}
+		for i, slug := range tc.want {
+			if listed.Posts[i].Slug != slug {
+				t.Fatalf("list_posts(%+v) returned %q, want %q", tc.input, listed.Posts[i].Slug, slug)
+			}
+		}
+	}
+	for _, input := range []mcpPage{{Status: "private"}, {Query: strings.Repeat("文", 151)}} {
+		result, err := readonly.CallTool(ctx, &mcp.CallToolParams{Name: "list_posts", Arguments: input})
+		if err != nil || !result.IsError {
+			t.Fatalf("expected invalid list_posts filters to be rejected: %+v, %v", result, err)
+		}
+	}
 	cookie := loginTestAdmin(t, handler)
 	send(t, handler, formRequest("/admin/agents/2/revoke", nil, cookie), http.StatusSeeOther)
 	revoked := httptest.NewRequest(http.MethodPost, "/mcp", nil)
-	revoked.Header.Set("Authorization", "Bearer "+writeToken)
+	revoked.Header.Set("Authorization", "Bearer "+writeToken.Token)
 	send(t, handler, revoked, http.StatusUnauthorized)
+}
+
+func TestScheduledOrderAndArchive(t *testing.T) {
+	a, _ := testApp(t)
+	ctx := t.Context()
+	soon := a.now().Add(time.Hour).Format(time.RFC3339)
+	later := a.now().Add(2 * time.Hour).Format(time.RFC3339)
+	for _, input := range []postInput{
+		{Title: "Live", Markdown: "Excerpt", Publication: "publish"},
+		{Title: "First", Publication: "schedule", Schedule: soon},
+		{Title: "Last", Publication: "schedule", Schedule: later},
+		{Title: "Second", Publication: "schedule", Schedule: soon},
+	} {
+		if _, err := a.savePost(ctx, input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queue, _, err := a.listPosts(ctx, 1, postFilter{Status: "scheduled"})
+	if err != nil || len(queue) != 3 || queue[0].Title != "First" || queue[1].Title != "Second" || queue[2].Title != "Last" {
+		t.Fatalf("scheduled order: %+v, %v", queue, err)
+	}
+	archive, _, err := a.listPosts(ctx, 1, postFilter{Public: true, Archive: true})
+	if err != nil || len(archive) != 1 || archive[0].Title != "Live" || archive[0].Markdown != "" {
+		t.Fatalf("archive should contain only published metadata: %+v, %v", archive, err)
+	}
+	home, _, err := a.listPosts(ctx, 1, postFilter{Public: true})
+	if err != nil || len(home) != 1 || home[0].Markdown != "Excerpt" {
+		t.Fatalf("public listing should still include excerpts: %+v, %v", home, err)
+	}
 }
 
 func TestTrustedProxyChain(t *testing.T) {

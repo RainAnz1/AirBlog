@@ -3,7 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{if .Title}}{{.Title}} · {{end}}AirBlog</title>
+  <title>{{if .Title}}{{.Title}} · {{end}}{{siteName}}</title>
+  {{if .Canonical}}
+    <link rel="canonical" href="{{.Canonical}}">
+    <meta property="og:url" content="{{.Canonical}}">
+  {{end}}
+  {{if not .Section}}
+    <meta property="og:site_name" content="{{siteName}}">
+    {{if discovery}}<link rel="alternate" type="application/rss+xml" title="{{siteName}}" href="/feed.xml">{{end}}
+    {{if and (not .Title) siteDescription}}<meta name="description" content="{{siteDescription}}">{{end}}
+  {{end}}
+  {{with .Article}}
+    <meta property="og:type" content="article">
+    <meta property="og:title" content="{{$.Post.Title}}">
+    <meta property="article:published_time" content="{{$.Post.PublishAt.Format "2006-01-02T15:04:05Z07:00"}}">
+    {{with .Description}}
+      <meta name="description" content="{{.}}">
+      <meta property="og:description" content="{{.}}">
+    {{end}}
+  {{end}}
   <link rel="icon" href="{{asset "/assets/airblog.svg"}}">
   <script src="{{asset "/assets/ui.js"}}"></script>
   <link rel="stylesheet" href="{{asset "/style.css"}}">
@@ -15,7 +33,7 @@
 {{end}}
 
 {{define "icon"}}<svg class="icon" aria-hidden="true"><use href="{{asset "/assets/icons.svg"}}#{{.}}"></use></svg>{{end}}
-{{define "brand"}}<a class="wordmark" href="{{.}}"><img src="{{asset "/assets/airblog.svg"}}" alt="" width="36" height="33">AirBlog<span>.</span></a>{{end}}
+{{define "brand"}}<a class="wordmark" href="{{.}}" title="{{siteName}}"><img src="{{asset "/assets/airblog.svg"}}" alt="" width="36" height="33"><bdi>{{siteName}}{{if eq siteName "AirBlog"}}<span>.</span>{{end}}</bdi></a>{{end}}
 {{define "theme"}}
 <button type="button" class="icon-button theme js-only" aria-label="切换深浅色" title="切换深浅色">
   {{template "icon" "Moon"}}{{template "icon" "Sun"}}
@@ -24,12 +42,14 @@
 
 {{define "publicNav"}}
 <header class="site-header" id="top">
+  <a class="skip-link" href="#main-content">{{if .Article}}跳到正文{{else if or .Posts .Featured}}跳到文章列表{{else}}跳到主要内容{{end}}</a>
   <div class="public-shell bar">
     {{template "brand" "/"}}
     <nav class="segments" aria-label="博客导航">
       <a href="/" {{if not .Archive}}aria-current="page"{{end}}>文章</a>
       <a href="/?archive=1" {{if .Archive}}aria-current="page"{{end}}>归档</a>
-      <a href="/admin/">管理{{template "icon" "ArrowUpRight"}}</a>
+      {{if .Article}}<a href="/admin/posts/{{.Post.ID}}" title="在后台编辑本文">管理{{template "icon" "ArrowUpRight"}}</a>
+      {{else}}<a href="/admin/">管理{{template "icon" "ArrowUpRight"}}</a>{{end}}
     </nav>
     <div class="utilities">
       <button type="button" class="icon-button" popovertarget="search" aria-label="搜索文章" title="搜索文章">{{template "icon" "Search"}}</button>
@@ -37,6 +57,7 @@
     </div>
     <div id="search" popover>
       <form class="search-form" action="/" role="search">
+        {{if .Archive}}<input type="hidden" name="archive" value="1">{{end}}
         {{template "icon" "Search"}}<input type="search" name="q" aria-label="文章标题" placeholder="搜索文章标题" value="{{.Query}}" maxlength="150" autofocus required>
         <button class="button primary">搜索</button>
         <button type="button" class="icon-button" popovertarget="search" popovertargetaction="hide" aria-label="关闭搜索">{{template "icon" "X"}}</button>
@@ -48,7 +69,8 @@
 
 {{define "footer"}}
 <footer class="site-footer public-shell">
-  <span>© {{.Year}} AirBlog</span>
+  <span>© {{.Year}} {{siteName}}</span>
+  {{if discovery}}<a href="/feed.xml" type="application/rss+xml">RSS 订阅</a>{{end}}
   <a href="#top">回到顶部 {{template "icon" "ArrowUp"}}</a>
 </footer>
 {{end}}
@@ -56,6 +78,7 @@
 {{define "paging"}}
 {{if or .Prev .Next}}<nav class="pagination" aria-label="分页">
   {{if .Prev}}<a class="button" rel="prev" href="{{.Prev}}">{{template "icon" "ChevronLeft"}}上一页</a>{{end}}
+  <span aria-current="page">第 {{.Page}} 页</span>
   {{if .Next}}<a class="button" rel="next" href="{{.Next}}">下一页{{template "icon" "ChevronRight"}}</a>{{end}}
 </nav>{{end}}
 {{end}}
@@ -64,12 +87,12 @@
 
 {{define "landscape"}}
   <img class="landscape" src="{{asset "/assets/flight.webp"}}" width="1920" height="640" alt="" fetchpriority="high">
-  <script src="{{asset "/assets/glass.js"}}" defer></script>
 {{end}}
 
 {{define "feature"}}
-<a class="feature" href="/posts/{{.Slug}}">
+<a class="feature" id="entry-{{.ID}}" href="/posts/{{.Slug}}">
   {{template "landscape" .}}
+  <script src="{{asset "/assets/glass.js"}}" defer></script>
   <div class="feature-body">
     <div class="meta"><strong>{{template "icon" "Feather"}}最新发布</strong>{{template "date" .PublishAt}}</div>
     <h1>{{.Title}}</h1>
@@ -82,11 +105,14 @@
 {{define "home"}}{{template "head" .}}
 <body class="public">
   {{template "publicNav" .}}
-  <main class="public-shell feed">
+  <main class="public-shell feed" id="main-content" tabindex="-1">
+    {{if and (eq .Page 1) (not .Archive) (not .Query) siteDescription}}<p class="site-intro">{{siteDescription}}</p>{{end}}
     {{with .Featured}}{{template "feature" .}}{{end}}
-    {{if .Posts}}
+    {{if or .Posts .Query}}
       <div class="feed-heading">
-        {{if .Query}}<h1>搜索结果 <span>“{{.Query}}”</span></h1><a href="/">清除搜索</a>
+        {{if .Query}}
+          <h1>{{if .Archive}}归档搜索{{else}}搜索结果{{end}} <span>“{{.Query}}”</span></h1>
+          <a href="/{{if .Archive}}?archive=1{{end}}">清除搜索</a>
         {{else if .Archive}}<h1>文章归档</h1>
         {{else}}
           {{if .Featured}}<h2>更多文章</h2>{{else}}<h1>往期文章</h1>{{end}}
@@ -96,10 +122,12 @@
           </div>
         {{end}}
       </div>
-      <ul class="{{if .Archive}}archive{{else}}post-list{{end}}">
+    {{end}}
+    {{if .Posts}}
+      <ul class="{{if .Archive}}archive{{else if .Query}}search-results{{else}}post-list{{end}}">
         {{range .Posts}}
         <li>
-          <a class="entry" href="/posts/{{.Slug}}">
+          <a class="entry" id="entry-{{.ID}}" href="/posts/{{.Slug}}">
             {{if $.Archive}}{{template "date" .PublishAt}}<h2>{{.Title}}</h2>
             {{else}}
               {{if .Cover}}<div class="thumbnail"><img src="{{asset .Cover}}" loading="lazy" alt="" width="600" height="400"></div>{{end}}
@@ -114,10 +142,15 @@
         </li>
         {{end}}
       </ul>
+    {{else if .Query}}
+      <div class="search-empty">
+        {{if .Prev}}<h2>这一页没有搜索结果</h2><p>可以返回上一页，或换个关键词。</p>
+        {{else}}<h2>没有找到相关文章</h2><p>搜索只匹配文章标题，试试更短的关键词。</p>{{end}}
+        <button type="button" class="button primary" popovertarget="search">{{template "icon" "Search"}}重新搜索</button>
+      </div>
     {{else if not .Featured}}
       <div class="feature blank">{{template "landscape" .}}<div class="feature-body">
-        {{if .Query}}<h1>没有找到相关文章</h1><p class="summary">试试更短的关键词，或浏览全部文章。</p><a class="button primary" href="/">查看全部文章</a>
-        {{else if .Prev}}<h1>这一页没有文章</h1><a class="button primary" href="/">返回首页</a>
+        {{if .Prev}}<h1>这一页没有文章</h1><a class="button primary" href="/{{if .Archive}}?archive=1{{end}}">{{if .Archive}}返回归档{{else}}返回首页{{end}}</a>
         {{else}}<h1>这里还没有文章</h1><a class="button primary" href="/admin/posts/new">写第一篇文章{{template "icon" "ArrowRight"}}</a>{{end}}
       </div></div>
     {{end}}
@@ -126,20 +159,33 @@
   {{template "footer" .}}
 </body></html>{{end}}
 
+{{define "backToList"}}<a class="back-link" href="/" data-back-to-list>{{template "icon" "ArrowLeft"}}<span>{{.}}</span></a>{{end}}
+
 {{define "post"}}{{template "head" .}}
 <body class="public">
   {{template "publicNav" .}}
-  <main class="reader">
-    <a class="back-link" href="/">{{template "icon" "ArrowLeft"}}全部文章</a>
+  <main class="reader" data-list-entry="entry-{{.Post.ID}}">
+    {{template "backToList" "全部文章"}}
     <article>
       <header class="post-heading">
         <h1>{{.Post.Title}}</h1>
-        <div class="meta">{{template "icon" "CalendarDays"}}{{template "date" .Post.PublishAt}}</div>
+        <div class="meta">
+          <span>{{template "icon" "CalendarDays"}}{{template "date" .Post.PublishAt}}</span>
+          {{with .Attachments}}<a href="#downloads-title">{{template "icon" "Paperclip"}}{{len .}} 个附件</a>{{end}}
+        </div>
+        {{if ge (len .Article.Sections) 3}}
+        <details class="contents">
+          <summary>{{template "icon" "List"}}文章目录 <span>{{len .Article.Sections}} 节</span>{{template "icon" "ChevronDown"}}</summary>
+          <nav aria-label="文章目录">
+            <ol>{{range .Article.Sections}}<li><a href="#{{.ID}}">{{.Title}}</a></li>{{end}}</ol>
+          </nav>
+        </details>
+        {{end}}
       </header>
-      <div class="prose">{{.Content}}</div>
+      <div class="prose" id="main-content" tabindex="-1" role="region" aria-label="文章正文">{{.Article.Content}}</div>
       {{with .Attachments}}
       <section class="downloads" aria-labelledby="downloads-title">
-        <h2 id="downloads-title">{{template "icon" "Paperclip"}}附件下载<span>{{len .}}</span></h2>
+        <h2 id="downloads-title" tabindex="-1">{{template "icon" "Paperclip"}}附件下载<span>{{len .}}</span></h2>
         <ul class="file-list">
           {{range .}}
           <li>
@@ -154,10 +200,32 @@
       </section>
       {{end}}
     </article>
+    {{if or .Newer .Older}}
+    <nav class="adjacent-posts" aria-label="相邻文章">
+      {{with .Newer}}
+      <a rel="prev" href="/posts/{{.Slug}}">
+        <span>{{template "icon" "ArrowLeft"}}较新一篇</span>
+        <bdi>{{.Title}}</bdi>
+      </a>
+      {{end}}
+      {{with .Older}}
+      <a rel="next" href="/posts/{{.Slug}}">
+        <span>较早一篇{{template "icon" "ArrowRight"}}</span>
+        <bdi>{{.Title}}</bdi>
+      </a>
+      {{end}}
+    </nav>
+    {{end}}
     <div class="reader-actions">
-      <a class="back-link" href="/">{{template "icon" "ArrowLeft"}}返回文章列表</a>
-      <button type="button" class="button js-only" data-copy="url">{{template "icon" "Copy"}}复制链接</button>
+      {{template "backToList" "返回文章列表"}}
+      <button type="button" class="button js-only" data-copy="url" aria-live="polite">{{template "icon" "Copy"}}复制链接</button>
     </div>
+    <template id="code-tools">
+      <div class="code-tools">
+        <span></span>
+        <button type="button" data-copy="code" aria-live="polite">{{template "icon" "Copy"}}复制代码</button>
+      </div>
+    </template>
   </main>
   {{template "footer" .}}
 </body></html>{{end}}
@@ -165,9 +233,9 @@
 {{define "missing"}}{{template "head" .}}
 <body class="public">
   {{template "publicNav" .}}
-  <main class="public-shell feed">
+  <main class="public-shell feed" id="main-content" tabindex="-1">
     <div class="feature blank">{{template "landscape" .}}<div class="feature-body">
-      <h1>文章未找到</h1><a class="button primary" href="/">{{template "icon" "ArrowLeft"}}返回文章列表</a>
+      <h1>文章未找到</h1><a class="button primary" href="/" data-back-to-list>{{template "icon" "ArrowLeft"}}<span>返回文章列表</span></a>
     </div></div>
   </main>
   {{template "footer" .}}

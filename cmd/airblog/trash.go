@@ -1,0 +1,97 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+// Every transition requires the revision shown in the library. Restoring an
+// article never revives an old publication date or a cancelled schedule.
+func (a *app) changeTrash(ctx context.Context, id, revision int64, action, confirmation string) error {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := a.now().Unix()
+	var result sql.Result
+	switch action {
+	case "trash":
+		result, err = tx.ExecContext(ctx, `UPDATE posts SET publish_at = NULL, trashed_at = ?,
+			updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND trashed_at IS NULL`,
+			now, now, id, revision)
+	case "restore":
+		result, err = tx.ExecContext(ctx, `UPDATE posts SET publish_at = NULL, trashed_at = NULL,
+			updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND trashed_at IS NOT NULL`,
+			now, id, revision)
+	case "purge":
+		var slug string
+		err = tx.QueryRowContext(ctx, "SELECT slug FROM posts WHERE id = ? AND revision = ? AND trashed_at IS NOT NULL",
+			id, revision).Scan(&slug)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errPostChanged
+		}
+		if err != nil {
+			return err
+		}
+		if confirmation != slug {
+			return validationError("输入的链接别名不一致，文章仍在回收站。")
+		}
+		// Only the existing file collector touches disk, after this transaction commits.
+		if _, err := tx.ExecContext(ctx, "UPDATE attachments SET post_id = NULL, updated_at = 0 WHERE post_id = ?", id); err != nil {
+			return err
+		}
+		result, err = tx.ExecContext(ctx, "DELETE FROM posts WHERE id = ? AND revision = ? AND trashed_at IS NOT NULL", id, revision)
+	default:
+		return validationError("未知的回收站操作")
+	}
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return errPostChanged
+	}
+	return tx.Commit()
+}
+
+func (a *app) manageTrash(w http.ResponseWriter, r *http.Request) {
+	action := r.PathValue("action")
+	if action != "trash" && action != "restore" && action != "purge" {
+		http.NotFound(w, r)
+		return
+	}
+	id, idErr := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	revision, revErr := strconv.ParseInt(r.PostFormValue("revision"), 10, 64)
+	if idErr != nil || revErr != nil || id < 1 || revision < 1 {
+		http.Error(w, "文章 ID 或版本无效。", http.StatusBadRequest)
+		return
+	}
+	err := a.changeTrash(r.Context(), id, revision, action, strings.TrimSpace(r.PostFormValue("confirm_slug")))
+	if err != nil {
+		code, known := postError(err)
+		if !known {
+			a.internalError(w, err)
+			return
+		}
+		message := err.Error()
+		if errors.Is(err, errPostChanged) {
+			message = "文章已经变更，本次操作未执行。请核对最新状态。"
+		}
+		a.postListing(w, r, code, view{Title: "文章", Section: "posts", Error: message}, false)
+		return
+	}
+	params := a.listingParams(r, false)
+	if action == "restore" {
+		params.Set("restored", "1")
+		http.Redirect(w, r, "/admin/posts/"+strconv.FormatInt(id, 10)+querySuffix(params), http.StatusSeeOther)
+		return
+	}
+	params.Set("done", action)
+	http.Redirect(w, r, "/admin/"+querySuffix(params), http.StatusSeeOther)
+}

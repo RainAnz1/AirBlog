@@ -38,6 +38,7 @@
     <h1>登录后台</h1>
     {{template "feedback" .}}
     <form action="/admin/login" method="post" class="form-stack">
+      <input type="hidden" name="next" value="{{.LoginNext}}">
       <label for="password">管理密码<input type="password" id="password" name="password" autocomplete="current-password" placeholder="输入管理密码" required></label>
       {{if .SiteKey}}{{template "turnstile" .}}{{end}}
       <button class="button primary" type="submit" {{if .SiteKey}}disabled{{end}}>登录{{template "icon" "ArrowRight"}}</button>
@@ -52,23 +53,28 @@
   <div class="page-heading">
     <h1>文章管理</h1>
     <div class="actions">
-      <button type="button" class="button" popovertarget="import">{{template "icon" "Upload"}}导入 Markdown</button>
-      <a class="button primary" href="/admin/posts/new">{{template "icon" "Plus"}}新建文章</a>
+      <button type="button" class="button" popovertarget="import">{{template "icon" "Upload"}}导入与导出</button>
+      <a class="button primary" href="/admin/posts/new{{.ListQuery}}">{{template "icon" "Plus"}}新建文章</a>
     </div>
   </div>
   {{template "feedback" .}}
-  <section id="import" popover aria-label="导入 Markdown">
+  <section id="import" popover aria-label="Markdown 导入与导出">
     <div class="panel-heading"><h2>导入 Markdown</h2>
       <button type="button" class="icon-button" popovertarget="import" popovertargetaction="hide" aria-label="关闭">{{template "icon" "X"}}</button>
     </div>
-    <form class="form-stack" action="/admin/posts/import" method="post" enctype="multipart/form-data">
+    <form class="form-stack" action="/admin/posts/import{{.ListQuery}}" method="post" enctype="multipart/form-data">
       <label class="file-drop" for="import-file">{{template "icon" "FileUp"}}选择或拖入 Markdown 文件
-        <span class="hint">支持 .md 和 .markdown，最大 512 KiB</span>
-        <input type="file" id="import-file" name="file" accept=".md,.markdown,text/markdown" required>
+        <span class="hint">支持 .md 和 .markdown，正文最大 512 KiB</span>
+        <input type="file" id="import-file" name="file" accept=".md,.markdown,text/markdown" data-limit="{{importLimit}}" required>
       </label>
       <p class="hint">导入后会先打开编辑器，确认内容后再发布。</p>
       <button class="button primary">导入到编辑器{{template "icon" "ArrowRight"}}</button>
     </form>
+    <div class="export-posts">
+      <h2>导出全部文稿</h2>
+      <p class="hint">ZIP 包含全部已发布、定时文章和私密草稿，不受当前筛选限制。附件和回收站内容不会导出。</p>
+      <a class="button" href="/admin/posts/export.zip">{{template "icon" "Download"}}下载 Markdown 压缩包</a>
+    </div>
   </section>
   <section class="panel library" aria-label="文章列表">
     <div class="library-tools">
@@ -77,36 +83,84 @@
         <a href="/admin/?status=published&amp;q={{.Query}}" {{if eq .Status "published"}}aria-current="page"{{end}}>已发布</a>
         <a href="/admin/?status=draft&amp;q={{.Query}}" {{if eq .Status "draft"}}aria-current="page"{{end}}>草稿</a>
         <a href="/admin/?status=scheduled&amp;q={{.Query}}" {{if eq .Status "scheduled"}}aria-current="page"{{end}}>定时发布</a>
+        <a href="/admin/?status=trash&amp;q={{.Query}}" {{if eq .Status "trash"}}aria-current="page"{{end}}>回收站</a>
       </nav>
       <form action="/admin/" class="library-search" role="search">
         {{if .Status}}<input type="hidden" name="status" value="{{.Status}}">{{end}}
-        <input type="search" name="q" aria-label="搜索文章标题" value="{{.Query}}" placeholder="搜索文章标题" maxlength="150">
+        <input type="search" name="q" aria-label="搜索标题、别名或本站文章链接" value="{{.Query}}" placeholder="标题、别名或文章链接" maxlength="2048">
         {{if .Query}}<a class="icon-button" href="/admin/?status={{.Status}}" aria-label="清空搜索">{{template "icon" "X"}}</a>{{end}}
         <button class="icon-button" aria-label="搜索">{{template "icon" "Search"}}</button>
       </form>
     </div>
+    {{if eq .Status "trash"}}
+      <p class="hint trash-hint">回收站会保留原链接别名和附件，不会自动清空。恢复后文章为草稿。</p>
+    {{end}}
     {{if .Posts}}
       <table class="records post-records">
-        <thead><tr><th scope="col">文章标题</th><th scope="col">状态</th><th scope="col">发布时间</th><th scope="col">最近编辑</th><th scope="col">操作</th></tr></thead>
+        <thead><tr><th scope="col">文章标题</th>
+          {{if eq .Status "trash"}}<th scope="col" aria-sort="descending">移入时间</th>
+          {{else}}<th scope="col">状态</th><th scope="col" {{if eq .Status "scheduled"}}aria-sort="ascending"{{end}}>发布时间</th><th scope="col">最近编辑</th>{{end}}
+          <th scope="col">操作</th></tr></thead>
         <tbody>{{range .Posts}}
           <tr>
-            <td class="record-title"><a href="/admin/posts/{{.ID}}">{{.Title}}</a><small>/posts/{{.Slug}}</small></td>
+            {{if eq .Status "trash"}}
+            <td class="record-title">{{.Title}}<small>/posts/{{.Slug}}</small></td>
+            <td data-label="移入时间">{{stamp .UpdatedAt}}</td>
+            <td class="record-actions">
+              <form class="inline-action" method="post" action="/admin/posts/{{.ID}}/restore{{$.ListQuery}}">
+                <input type="hidden" name="revision" value="{{.Revision}}">
+                <button class="text-button" aria-label="将《{{.Title}}》恢复为草稿">恢复</button>
+              </form>
+              <button class="text-button danger" type="button" popovertarget="purge-{{.ID}}" aria-label="永久删除《{{.Title}}》">永久删除</button>
+              <div class="purge" id="purge-{{.ID}}" popover aria-label="永久删除文章">
+                <form class="form-stack" method="post" action="/admin/posts/{{.ID}}/purge{{$.ListQuery}}">
+                  <input type="hidden" name="revision" value="{{.Revision}}">
+                  <h2>永久删除《{{.Title}}》？</h2>
+                  <p>文章和附件将无法恢复。输入链接别名 <bdi>{{.Slug}}</bdi> 确认删除。</p>
+                  <input name="confirm_slug" required aria-label="输入链接别名确认删除" autocomplete="off" autocapitalize="off" spellcheck="false">
+                  <div class="actions">
+                    <button class="button" type="button" popovertarget="purge-{{.ID}}" popovertargetaction="hide">取消</button>
+                    <button class="button primary destructive">永久删除</button>
+                  </div>
+                </form>
+              </div>
+            </td>
+            {{else}}
+            <td class="record-title"><a href="/admin/posts/{{.ID}}{{$.ListQuery}}">{{.Title}}</a><small>/posts/{{.Slug}}</small></td>
             <td class="record-status"><span class="status {{.Status}}">{{status .Status}}</span></td>
             <td data-label="发布时间">{{if .PublishAt}}{{stamp .PublishAt}}{{else}}—{{end}}</td>
             <td data-label="最近编辑">{{stamp .UpdatedAt}}</td>
             <td class="record-actions">
-              <a class="icon-button" href="/admin/posts/{{.ID}}" title="编辑" aria-label="编辑《{{.Title}}》">{{template "icon" "PenLine"}}</a>
+              <a class="icon-button" href="/admin/posts/{{.ID}}{{$.ListQuery}}" title="编辑" aria-label="编辑《{{.Title}}》">{{template "icon" "PenLine"}}</a>
               {{if eq .Status "published"}}
                 <a class="icon-button" href="/posts/{{.Slug}}" title="查看文章" aria-label="查看《{{.Title}}》">{{template "icon" "Eye"}}</a>
                 <a class="icon-button" href="/admin/traffic?path=/posts/{{.Slug}}#visits" title="访问记录" aria-label="《{{.Title}}》的访问记录">{{template "icon" "ChartNoAxesColumn"}}</a>
               {{end}}
+              <button type="button" class="icon-button danger" popovertarget="trash-{{.ID}}" title="移入回收站"
+                aria-label="将《{{.Title}}》移入回收站">{{template "icon" "Trash"}}</button>
+              <div class="trash-confirm" id="trash-{{.ID}}" popover aria-label="移入回收站">
+                <form class="form-stack" method="post" action="/admin/posts/{{.ID}}/trash{{$.ListQuery}}">
+                  <input type="hidden" name="revision" value="{{.Revision}}">
+                  <h2>将《{{.Title}}》移入回收站？</h2>
+                  <p>文章和附件将停止公开，原定发布计划也会取消。之后可恢复为草稿。</p>
+                  <div class="actions">
+                    <button class="button" type="button" popovertarget="trash-{{.ID}}" popovertargetaction="hide">取消</button>
+                    <button class="button primary destructive">移入回收站</button>
+                  </div>
+                </form>
+              </div>
             </td>
+            {{end}}
           </tr>
         {{end}}</tbody>
       </table>
-    {{else if or .Query .Status}}
-      <p class="empty">没有符合条件的文章。<a href="/admin/">清除筛选</a></p>
-    {{else}}<p class="empty">还没有文章。<a href="/admin/posts/new">写第一篇文章</a></p>{{end}}
+    {{else if .Prev}}
+      <p class="empty">这一页已没有文章。<a href="{{.Prev}}">返回上一页</a></p>
+    {{else if not .Error}}
+      {{if and (eq .Status "trash") (not .Query)}}<p class="empty">回收站为空。</p>
+      {{else if or .Query .Status}}<p class="empty">没有符合条件的文章。<a href="/admin/">清除筛选</a></p>
+      {{else}}<p class="empty">还没有文章。<a href="/admin/posts/new">写第一篇文章</a></p>{{end}}
+    {{end}}
   </section>
   {{template "paging" .}}
 </main></body></html>{{end}}
@@ -115,14 +169,15 @@
 <body class="writing">
 <script src="{{asset "/assets/editor.js"}}" defer></script>
 <script src="{{asset "/assets/attachments.js"}}" defer></script>
-<form id="editor" action="/admin/posts/save" method="post">
+<form id="editor" action="/admin/posts/save{{.ListQuery}}" method="post">
   <input type="hidden" name="id" value="{{.Form.ID}}"><input type="hidden" name="revision" value="{{.Form.Revision}}">
+  {{if eq .Post.Status "scheduled"}}<input type="hidden" name="check_scheduled" value="1">{{end}}
   <header class="editor-bar">
-    <a class="back-link" href="/admin/">{{template "icon" "ArrowLeft"}}文章管理</a>
+    <a class="back-link" href="/admin/{{.ListQuery}}">{{template "icon" "ArrowLeft"}}文章管理</a>
     <h1>{{.Title}}</h1>
     <div class="actions">
       {{template "theme"}}
-      <button class="button {{if eq .Post.Status "published"}}primary{{end}}" type="submit" name="publication" value="keep">
+      <button class="button {{if eq .Post.Status "published"}}primary{{end}}" type="submit" name="publication" value="keep" aria-live="polite">
         {{if or (eq .Post.Status "scheduled") (eq .Post.Status "published")}}保存修改{{else}}保存草稿{{end}}
       </button>
       {{if ne .Post.Status "published"}}<button class="button primary" type="submit" name="publication" value="publish" data-confirm="立即发布文章">立即发布{{template "icon" "Send"}}</button>{{end}}
@@ -130,18 +185,29 @@
   </header>
   <main class="editor-shell">
     {{template "feedback" .}}
+    <div id="save-error" class="feedback error" role="alert" hidden>
+      <span></span>
+      <a id="save-login" href="/admin/login" target="_blank" rel="noopener" hidden>在新标签页登录</a>
+      <a id="save-trash" href="/admin/?status=trash" target="_blank" rel="noopener" hidden>在回收站定位文章</a>
+      {{if .Form.ID}}
+        <a id="save-latest" href="/admin/posts/{{.Form.ID}}{{.ListQuery}}" target="_blank" rel="noopener" hidden>查看最新版本</a>
+      {{else}}
+        <a id="save-latest" href="/admin/" target="_blank" rel="noopener" hidden>查看文章管理</a>
+      {{end}}
+      <button type="button" class="text-button" data-export-markdown>下载当前文稿</button>
+    </div>
     <div class="edit-grid">
       <section class="panel editor" aria-label="文章内容">
         <input name="title" id="title" value="{{.Form.Title}}" maxlength="150" required aria-label="文章标题" placeholder="输入文章标题">
         <div class="tools js-only">
           <div class="format" role="group" aria-label="Markdown 格式">
             <button type="button" data-format="heading" title="二级标题" aria-label="二级标题">{{template "icon" "Heading2"}}</button>
-            <button type="button" data-format="bold" title="粗体" aria-label="粗体">{{template "icon" "Bold"}}</button>
-            <button type="button" data-format="italic" title="斜体" aria-label="斜体">{{template "icon" "Italic"}}</button>
+            <button type="button" data-format="bold" title="粗体 (Ctrl/⌘+B)" aria-label="粗体" aria-keyshortcuts="Control+B Meta+B">{{template "icon" "Bold"}}</button>
+            <button type="button" data-format="italic" title="斜体 (Ctrl/⌘+I)" aria-label="斜体" aria-keyshortcuts="Control+I Meta+I">{{template "icon" "Italic"}}</button>
             <button type="button" data-format="quote" title="引用" aria-label="引用">{{template "icon" "Quote"}}</button>
             <button type="button" data-format="list" title="列表" aria-label="列表">{{template "icon" "List"}}</button>
             <button type="button" data-format="code" title="行内代码" aria-label="行内代码">{{template "icon" "Code"}}</button>
-            <button type="button" data-format="link" title="链接" aria-label="链接">{{template "icon" "Link"}}</button>
+            <button type="button" data-format="link" title="链接 (Ctrl/⌘+K)" aria-label="链接" aria-keyshortcuts="Control+K Meta+K">{{template "icon" "Link"}}</button>
             <button type="button" data-format="image" title="图片" aria-label="图片">{{template "icon" "Image"}}</button>
           </div>
           <div class="segments switcher" role="group" aria-label="编辑模式">
@@ -149,12 +215,12 @@
             <button type="button" id="preview" aria-pressed="false">预览</button>
           </div>
         </div>
-        <textarea name="markdown" id="markdown" rows="18" spellcheck="false" aria-label="正文 Markdown" placeholder="开始写作，支持 Markdown 语法…">
+        <textarea name="markdown" id="markdown" rows="18" data-limit="{{markdownLimit}}" spellcheck="false" aria-label="正文 Markdown" aria-describedby="word-count" placeholder="开始写作，支持 Markdown 语法…">
 {{.Form.Markdown}}</textarea>
-        <div id="rendered" class="prose" aria-live="polite" hidden></div>
+        <div id="rendered" class="prose" role="region" aria-label="正文预览" tabindex="0" aria-live="polite" hidden></div>
         <div class="editor-footer js-only">
           <button type="button" class="button" id="add-attachment">{{template "icon" "Paperclip"}}添加附件</button>
-          <span id="word-count"></span>
+          <span><span id="save-pending" role="status" hidden>还有修改未保存</span><span id="word-count"></span></span>
         </div>
         <section id="attachments" aria-label="文章附件" data-limit="{{attachmentLimit}}">
           <input type="file" id="attachment-picker" multiple hidden>
@@ -197,21 +263,25 @@
           {{if .Post.Status}}<span class="status {{.Post.Status}}">{{status .Post.Status}}</span>{{else}}<span class="status">未保存</span>{{end}}
         </div>
         {{if eq .Post.Status "published"}}
-          <a class="button" href="/posts/{{.Post.Slug}}" target="_blank" rel="noopener">{{template "icon" "ArrowUpRight"}}查看已发布文章</a>
+          <a class="button" id="published-link" href="/posts/{{.Post.Slug}}" target="_blank" rel="noopener">{{template "icon" "ArrowUpRight"}}查看已发布文章</a>
           <p class="hint">保存修改后，读者会立即看到新版。</p>
         {{end}}
         {{if eq .Post.Status "scheduled"}}<p class="hint">将于 {{stamp .Post.PublishAt}} 发布（{{.Zone}}）</p>{{end}}
         <label for="slug">链接别名<input name="slug" id="slug" value="{{.Form.Slug}}" maxlength="100" placeholder="留空时按标题生成">
           <span class="hint path" id="slug-hint">/posts/{{if .Form.Slug}}{{.Form.Slug}}{{else}}…{{end}}</span>
+          {{if eq .Post.Status "published"}}<span class="hint danger" id="slug-warning" data-current="{{.Post.Slug}}" hidden>保存后，原来的文章链接将失效。</span>{{end}}
         </label>
         <details class="schedule" {{if eq .Form.Publication "schedule"}}open{{end}}>
           <summary>{{template "icon" "CalendarClock"}}{{if eq .Post.Status "scheduled"}}调整发布时间{{else}}定时发布{{end}}{{template "icon" "ChevronDown"}}</summary>
           <div class="form-stack">
             <label for="schedule">发布时间<input type="datetime-local" name="schedule" id="schedule" value="{{.Schedule}}" aria-describedby="schedule-zone"><span class="hint" id="schedule-zone">时区 {{.Zone}}</span></label>
+            <noscript><p class="hint">请点击「确认定时发布」应用新时间。顶部保存按钮会保留当前发布状态。</p></noscript>
             {{if eq .Post.Status "published"}}<p class="hint">定时发布会暂时下架当前文章。</p>{{end}}
-            <button class="button primary" type="submit" name="publication" value="schedule">确认定时发布</button>
+            <button class="button primary" type="submit" name="publication" value="schedule"
+              {{if eq .Post.Status "published"}}data-confirm="下架并定时发布" data-message="文章和附件将立即停止公开，直到新的发布时间才会重新开放。"{{end}}>确认定时发布</button>
           </div>
         </details>
+        <button type="button" class="text-button js-only" data-export-markdown title="仅下载标题、链接别名和当前正文，不包含附件">{{template "icon" "Download"}}下载当前文稿</button>
         {{if or (eq .Post.Status "published") (eq .Post.Status "scheduled")}}
           <button class="text-button danger" type="submit" name="publication" value="draft" data-confirm="转为草稿" data-message="转为草稿后，文章将不再公开，也不会定时发布。">{{if eq .Post.Status "scheduled"}}取消定时并转为草稿{{else}}下架并转为草稿{{end}}</button>
         {{end}}

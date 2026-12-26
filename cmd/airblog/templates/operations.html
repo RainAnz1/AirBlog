@@ -1,37 +1,52 @@
+{{define "trafficPath"}}{{if eq . "/"}}首页、归档与搜索{{else}}{{.}}{{end}}{{end}}
+
 {{define "traffic"}}{{template "head" .}}
 <body class="admin">{{template "adminNav" .}}
-<main class="admin-shell">
-  <div class="page-heading"><h1>访问统计</h1><span class="hint">{{template "icon" "CalendarDays"}} 最近 30 天</span></div>
+<main class="admin-shell" id="visits">
+  <div class="page-heading"><h1>访问统计</h1><span class="hint">{{template "icon" "CalendarDays"}} 最近 30 天 · {{if or .FilterIP .FilterPath}}按条件筛选{{else}}全站{{end}}</span></div>
+  <form class="filters traffic-filters" action="/admin/traffic#visits" method="get" role="search" aria-label="筛选访问统计">
+    <label for="ip">访客 IP<input type="search" id="ip" name="ip" value="{{.FilterIP}}" placeholder="输入完整 IP" spellcheck="false"></label>
+    <label for="path">页面路径或本站链接<input type="search" id="path" name="path" value="{{.FilterPath}}" placeholder="例如 /posts/hello" spellcheck="false"></label>
+    <button class="button primary">{{template "icon" "Search"}}筛选</button>
+    {{if or .FilterIP .FilterPath}}<a class="button" href="/admin/traffic#visits">清空</a>{{end}}
+  </form>
+  {{if .Error}}{{template "feedback" .}}{{else}}
   <dl class="metrics">
     <div class="panel"><dt>{{template "icon" "Eye"}}浏览量</dt><dd>{{.Stats.Total.Views}}</dd></div>
     <div class="panel"><dt>{{template "icon" "Users"}}独立访客 IP</dt><dd>{{.Stats.Total.Visitors}}</dd></div>
   </dl>
+  {{if .Stats.Pages}}
   <section class="panel table-panel">
-    <div class="panel-heading"><h2>页面浏览量</h2><span class="hint">点击路径查看访问记录</span></div>
-    {{if .Stats.Pages}}<table class="records page-records">
+    <div class="panel-heading"><h2>页面浏览量</h2><span class="hint">前 20 名 · 点击路径筛选</span></div>
+    <table class="records page-records">
       <thead><tr><th scope="col">页面</th><th scope="col">浏览量</th><th scope="col">独立 IP</th></tr></thead>
       <tbody>{{range .Stats.Pages}}<tr>
-        <td class="path"><a href="?path={{.Path}}&amp;ip={{$.FilterIP}}#visits">{{.Path}}</a></td>
+        <td class="path"><a href="?path={{.Path}}&amp;ip={{$.FilterIP}}#visits">{{template "trafficPath" .Path}}</a></td>
         <td>{{.Views}}</td><td>{{.Visitors}}</td>
       </tr>{{end}}</tbody>
-    </table>{{else}}<p class="empty">目前没有浏览数据。</p>{{end}}
+    </table>
   </section>
-  <section class="panel table-panel traffic-detail" id="visits">
-    <div class="panel-heading"><h2>最近访问</h2><span class="hint">最多显示 100 条</span></div>
-    <form class="filters" action="/admin/traffic#visits" method="get">
-      <label for="ip">访客 IP<input type="search" id="ip" name="ip" value="{{.FilterIP}}" placeholder="输入完整 IP"></label>
-      <label for="path">页面路径<input type="search" id="path" name="path" value="{{.FilterPath}}" placeholder="例如 /posts/hello"></label>
-      <button class="button primary">{{template "icon" "Search"}}筛选</button>
-      {{if or .FilterIP .FilterPath}}<a class="button" href="/admin/traffic#visits">清空</a>{{end}}
-    </form>
+  {{end}}
+  <section class="panel table-panel">
+    <div class="panel-heading"><h2>最近访问</h2>
+      {{if and .FilterIP .FilterPath}}
+        <nav class="actions" aria-label="改为单项筛选">
+          <a href="?ip={{.FilterIP}}#visits" aria-label="只按 IP 查看，{{.FilterIP}}">只按 IP 查看</a>
+          <a href="?path={{.FilterPath}}#visits" aria-label="只按页面查看，{{.FilterPath}}">只按页面查看</a>
+        </nav>
+      {{end}}
+      <span class="hint">{{if gt .Stats.Total.Views (len .Visits)}}仅显示最近 {{len .Visits}} 条，共 {{.Stats.Total.Views}} 条{{else}}共 {{len .Visits}} 条{{end}}</span>
+    </div>
     {{if .Visits}}<table class="records visit-records">
       <thead><tr><th scope="col">访问时间</th><th scope="col">访客 IP</th><th scope="col">页面</th></tr></thead>
       <tbody>{{range .Visits}}<tr>
-        <td>{{stamp .At}}</td><td><a href="?ip={{.IP}}&amp;path={{$.FilterPath}}#visits">{{.IP}}</a></td>
-        <td class="path"><a href="?path={{.Path}}&amp;ip={{$.FilterIP}}#visits">{{.Path}}</a></td>
+        <td>{{stamp .At}}</td>
+        <td>{{if $.FilterIP}}{{.IP}}{{else}}<a href="?ip={{.IP}}&amp;path={{$.FilterPath}}#visits" aria-label="筛选访客 IP {{.IP}}">{{.IP}}</a>{{end}}</td>
+        <td class="path">{{if $.FilterPath}}{{template "trafficPath" .Path}}{{else}}<a href="?path={{.Path}}&amp;ip={{$.FilterIP}}#visits" aria-label="筛选页面 {{template "trafficPath" .Path}}">{{template "trafficPath" .Path}}</a>{{end}}</td>
       </tr>{{end}}</tbody>
     </table>{{else}}<p class="empty">没有符合条件的访问记录。</p>{{end}}
   </section>
+  {{end}}
 </main></body></html>{{end}}
 
 {{define "agents"}}{{template "head" .}}
@@ -39,20 +54,25 @@
 <main class="admin-shell">
   <div class="page-heading"><h1>Agent 管理</h1></div>
   {{template "feedback" .}}
-  {{if .AgentToken}}<section class="panel token-panel">
-    <h2>复制 Agent 令牌</h2>
-    <p class="hint">令牌只显示一次。请现在复制，用于 MCP 客户端的 Bearer 认证。</p>
+  <p class="feedback error" id="agent-error" role="alert" hidden></p>
+  {{with .Receipt}}<section class="panel token-panel" data-token-id="{{.ID}}">
+    <div class="panel-heading">
+      <h2>令牌 #{{.ID}} · {{.Name}}</h2>
+      <a class="text-button" href="/admin/agents">隐藏令牌</a>
+    </div>
+    <p class="hint">权限为{{if eq .Permission "write"}}编辑和发布{{else}}只读{{end}}。令牌只显示一次，请复制后妥善保存。</p>
     <div class="copy-field">
-      <input id="agent-token" type="text" aria-label="令牌" spellcheck="false" value="{{.AgentToken}}" readonly>
-      <button type="button" class="button primary js-only" data-copy="agent-token">{{template "icon" "Copy"}}复制令牌</button>
+      <input id="agent-token" type="text" aria-label="令牌 #{{.ID}}" autocomplete="off" spellcheck="false" value="{{.Token}}" readonly>
+      <button type="button" class="button primary js-only" data-copy="agent-token" aria-live="polite">{{template "icon" "Copy"}}复制令牌</button>
     </div>
   </section>{{end}}
   <section class="panel agent-create">
     <h2>添加 Agent</h2>
-    <form class="filters" action="/admin/agents" method="post">
+    <p class="hint" id="permission-hint">只读 Agent 可查看所有文章（含草稿）和访问统计汇总。有编辑权限的 Agent 还可直接修改或下架已发布的文章。</p>
+    <form class="filters" id="issue-agent" action="/admin/agents" method="post">
       <label for="agent-name">名称<input name="name" id="agent-name" placeholder="例如 写作助手" maxlength="80" required></label>
-      <label for="permission">权限<select id="permission" name="permission"><option value="read">只读</option><option value="write">编辑和发布</option></select></label>
-      <button class="button primary">{{template "icon" "Plus"}}创建令牌</button>
+      <label for="permission">权限<select id="permission" name="permission" aria-describedby="permission-hint"><option value="read">只读</option><option value="write">编辑和发布</option></select></label>
+      <button class="button primary" data-confirm="创建新令牌">{{template "icon" "Plus"}}创建令牌</button>
     </form>
     <div class="endpoint">
       <label for="endpoint">MCP 地址 <span class="hint">Streamable HTTP</span></label>
@@ -62,15 +82,21 @@
       </div>
     </div>
   </section>
-  <section class="panel table-panel" aria-label="已创建的 Agent">
+  <section class="panel table-panel" id="agent-list" aria-label="已创建的 Agent">
     <div class="panel-heading"><h2>已创建的 Agent</h2></div>
     {{if .Agents}}<table class="records agent-records">
       <thead><tr><th scope="col">名称</th><th scope="col">权限</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
       <tbody>{{range .Agents}}<tr>
-        <td class="record-title">{{.Name}}</td><td data-label="权限">{{if eq .Permission "write"}}编辑和发布{{else}}只读{{end}}</td>
-        <td class="record-status">{{if .Revoked}}<span class="status">已撤销</span>{{else}}<span class="status published">启用</span>{{end}}</td>
-        <td class="record-actions">{{if not .Revoked}}
-          <form action="/admin/agents/{{.ID}}/revoke" method="post"><button class="text-button danger" data-confirm="撤销令牌" data-message="「{{.Name}}」将立即失去访问权限。重新接入时需要创建新令牌。">撤销令牌</button></form>
+        <td class="record-title">{{.Name}}
+          <small>#{{.ID}} · 签发于 {{stamp .CreatedAt}}</small>
+          {{with .RevokedAt}}<small>撤销于 {{stamp .}}</small>{{end}}
+        </td>
+        <td data-label="权限">{{if eq .Permission "write"}}编辑和发布{{else}}只读{{end}}</td>
+        <td class="record-status">{{if .RevokedAt}}<span class="status">已撤销</span>{{else}}<span class="status published">启用</span>{{end}}</td>
+        <td class="record-actions">{{if not .RevokedAt}}
+          <form action="/admin/agents/{{.ID}}/revoke" method="post">
+            <button class="text-button danger" aria-label="撤销令牌 #{{.ID}}（{{.Name}}）" data-revoke-id="{{.ID}}" data-confirm="撤销令牌" data-message="「{{.Name}}」的令牌 #{{.ID}} 将立即失效，其他令牌不受影响。">撤销令牌</button>
+          </form>
         {{else}}—{{end}}</td>
       </tr>{{end}}</tbody>
     </table>{{else}}<p class="empty">还没有添加 Agent。</p>{{end}}

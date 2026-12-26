@@ -31,6 +31,16 @@ func beginUpload(t *testing.T, h http.Handler, cookie *http.Cookie, name string,
 	return upload.ID
 }
 
+func damageUploads(t *testing.T, a *app, missing, truncated string) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(a.attachmentDir, missing)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(filepath.Join(a.attachmentDir, truncated), 2); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAttachmentPublication(t *testing.T) {
 	a, clock := testApp(t)
 	h := a.routes()
@@ -48,6 +58,7 @@ func TestAttachmentPublication(t *testing.T) {
 	}
 	request("POST", private+"?offset=0", "abc", nil, 303)
 	request("POST", private+"?offset=0", "abc", session, 204)
+	request("POST", private+"?offset=0", "xyz", session, 409)
 	request("POST", private+"?offset=0", "abc", session, 204)
 	request("POST", private+"?offset=4", "x", session, 409)
 	request("POST", private+"?offset=3", "defg", session, 409)
@@ -59,6 +70,8 @@ func TestAttachmentPublication(t *testing.T) {
 	if posts, _, err := a.listPosts(t.Context(), 1, postFilter{}); err != nil || len(posts) != 0 {
 		t.Fatal("incomplete upload should roll back the post")
 	}
+	request("POST", private+"?offset=3", "def", session, 204)
+	request("POST", private+"?offset=3", "abc", session, 409)
 	request("POST", private+"?offset=3", "def", session, 204)
 	request("GET", private, "", nil, 303)
 	if got := request("GET", private, "", session, 200).Body.String(); got != "abcdef" {
@@ -135,7 +148,8 @@ func TestUpgradeAttachmentSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Simulate the previous schema in this test's disposable database.
-	if _, err := a.db.ExecContext(ctx, "DROP TABLE attachments; PRAGMA user_version = 1;"); err != nil {
+	if _, err := a.db.ExecContext(ctx, `DROP TABLE attachments; DROP INDEX posts_trashed_at;
+		ALTER TABLE posts DROP COLUMN trashed_at; DROP TABLE post_sequence; PRAGMA user_version = 1;`); err != nil {
 		t.Fatal(err)
 	}
 	if err := migrate(ctx, a.db); err != nil {
@@ -169,6 +183,16 @@ func TestAttachmentLimitsAndAccess(t *testing.T) {
 	}
 	write(large, strings.Repeat("z", chunkSize+1), 400)
 	write(large, "part", 204)
+	missing := beginUpload(t, h, cookie, "missing", 8, 201)
+	truncated := beginUpload(t, h, cookie, "truncated", 8, 201)
+	write(missing, "part", 204)
+	write(truncated, "part", 204)
+	damageUploads(t, a, missing, truncated)
+	for _, id := range []string{missing, truncated} {
+		r := httptest.NewRequest("POST", "/admin/attachments/"+id+"?offset=4", strings.NewReader("next"))
+		r.AddCookie(cookie)
+		send(t, h, r, http.StatusConflict)
+	}
 	var ids []string
 	for _, name := range []string{"one.html", "two.zip"} {
 		id := beginUpload(t, h, cookie, name, 4, 201)
@@ -205,5 +229,104 @@ func TestAttachmentLimitsAndAccess(t *testing.T) {
 		if got := send(t, h, r, 200).Body.String(); got != "data" {
 			t.Fatal("verified download failed")
 		}
+	}
+}
+
+func TestExpiredUploadRecovery(t *testing.T) {
+	a, clock := testApp(t)
+	h := a.routes()
+	cookie := loginTestAdmin(t, h)
+	upload := func(name string) string {
+		t.Helper()
+		id := beginUpload(t, h, cookie, name, 4, http.StatusCreated)
+		r := httptest.NewRequest("POST", "/admin/attachments/"+id+"?offset=0", strings.NewReader("data"))
+		r.AddCookie(cookie)
+		send(t, h, r, http.StatusNoContent)
+		return id
+	}
+	original := upload("original.zip")
+	item, err := a.savePostWithFiles(t.Context(), postInput{Title: "Notes", Publication: "publish"}, []string{original}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired := upload("notes.zip")
+	clock.Add(int64(uploadLifetime / time.Second))
+	cookie = loginTestAdmin(t, h)
+	fresh := upload("extra.zip")
+	missing, truncated := upload("missing.zip"), upload("truncated.zip")
+	damageUploads(t, a, missing, truncated)
+	form := url.Values{
+		"id": {strconv.FormatInt(item.ID, 10)}, "revision": {strconv.FormatInt(item.Revision, 10)},
+		"title": {"Updated"}, "remove_file": {original},
+	}
+	for _, invalid := range []string{expired, missing, truncated} {
+		form["add_file"] = []string{fresh, invalid}
+		r := formRequest("/admin/posts/save", form, cookie)
+		r.Header.Set("Accept", "application/json")
+		reply := send(t, h, r, http.StatusUnprocessableEntity)
+		var problem struct{ UploadID, Error string }
+		if err := json.Unmarshal(reply.Body.Bytes(), &problem); err != nil || problem.UploadID != invalid || problem.Error == "" {
+			t.Fatalf("expected invalid upload ID %s: %s", invalid, reply.Body.String())
+		}
+		// The failed edit must not change the article, remove the original or claim the valid upload.
+		saved, err := a.publicPost(t.Context(), item.Slug)
+		if err != nil || saved.Revision != item.Revision || saved.Title != item.Title {
+			t.Fatalf("failed edit changed published article: %+v, %v", saved, err)
+		}
+		send(t, h, httptest.NewRequest("GET", "/downloads/"+original, nil), http.StatusOK)
+		send(t, h, httptest.NewRequest("GET", "/downloads/"+fresh, nil), http.StatusNotFound)
+	}
+
+	form.Del("remove_file")
+	replacement := upload("notes.zip")
+	form["add_file"] = []string{fresh, replacement}
+	send(t, h, formRequest("/admin/posts/save", form, cookie), http.StatusSeeOther)
+	for _, id := range []string{original, fresh, replacement} {
+		send(t, h, httptest.NewRequest("GET", "/downloads/"+id, nil), http.StatusOK)
+	}
+	send(t, h, httptest.NewRequest("GET", "/downloads/"+expired, nil), http.StatusNotFound)
+}
+
+func TestCleanupRetriesOnlyFailedFiles(t *testing.T) {
+	a, _ := testApp(t)
+	ctx := t.Context()
+	// A nonempty directory makes removal fail even when the test runs as root.
+	id := strings.Repeat("A", 26)
+	blocker := filepath.Join(a.attachmentDir, id, "child")
+	if err := os.MkdirAll(blocker, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Enough cancelled uploads for more than one batch. All other files
+	// are already absent, as after an interruption before database cleanup.
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i := range 130 {
+		_, err := tx.ExecContext(ctx, "INSERT INTO attachments (id, name, size, updated_at) VALUES (?, 'file', 1, 0)",
+			id[:24]+string(rune('A'+i/26))+string(rune('A'+i%26)))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.cleanAttachments(ctx); err == nil {
+		t.Fatal("expected a deletion failure")
+	}
+	var remaining int
+	if err := a.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attachments").Scan(&remaining); err != nil || remaining != 1 {
+		t.Fatalf("only the failed deletion should remain, got %d: %v", remaining, err)
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.cleanAttachments(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attachments").Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("retry left %d attachments: %v", remaining, err)
 	}
 }
