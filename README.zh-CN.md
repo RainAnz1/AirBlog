@@ -22,13 +22,13 @@
 ## 核心特性
 
 - **单二进制部署** — 使用纯 Go SQLite（`CGO_ENABLED=0`），模板、样式、原生 JS 与内置插画随程序打包。迁移时一并保留数据库、附件目录及已启用的验证配置。
-- **站点个性化与订阅** — 自定义站名、首页简介和公开网址，提供 RSS 订阅、规范链接和 XML 站点地图。
+- **站点个性化与订阅** — 自定义站名、首页简介和公开网址，提供 RSS 订阅、规范链接和 XML 站点地图。分享时复制 `/p/文章编号` 永久链接，修改别名后仍可直达文章。
 - **Liquid Glass 阅读体验** — 支持列表和网格视图、归档、标题搜索与深浅色主题。长文有折叠目录，代码块可一键复制，文末可继续阅读相邻文章。浏览器不支持 WebGL2 时使用 CSS 磨砂背景。
-- **Markdown 写作与迁移** — 导入带 YAML 元数据的 Markdown，预览后按 `Ctrl/Cmd+S` 保存。可下载当前文稿或[导出全部文稿](docs/initial-framework.md#文稿导出与回收站)，误删的文章可从回收站恢复为草稿。
+- **Markdown 写作与迁移** — 导入带 YAML 元数据的 Markdown，粘贴截图或拖入图片，预览后按 `Ctrl/Cmd+S` 保存。支持[历史版本](docs/initial-framework.md#历史版本)、下载当前文稿、[导出全部文稿](docs/initial-framework.md#文稿导出与回收站)与回收站恢复。
 - **灵活的发布工作流** — 支持草稿、立即发布与定时发布；发布时间按 UTC 存储、按配置时区展示，无需额外任务队列。
 - **分片文章附件** — 支持最大 500 MB 的单文件附件，采用 1 MiB 分片上传并支持断点重试、HTTP Range 断点下载、与文章发布状态联动的访问控制，以及孤儿附件自动清理。
 - **内置访问统计** — 按 IP 和页面路径筛选近 30 天的浏览量、独立访客 IP 和热门页面。汇总覆盖全部匹配记录，仅管理员可查看最近 100 条明细。
-- **原生 MCP 接口** — 可在后台为不同 AI Agent 签发独立的只读或编辑 Bearer 令牌，通过 Streamable HTTP 连接 `/mcp`，实现文章查询、统计读取、草稿写入、Markdown 导入与定时发布。
+- **原生 MCP 接口** — 为每个 AI Agent 独立签发只读、仅草稿或编辑和发布令牌。写作助手可通过 `/mcp` 提交草稿，由站长审阅后发布。
 - **默认安全** — Goldmark 渲染禁用原始 HTML 与危险链接，内置跨站请求保护、严格 CSP、登录限流、可信代理 CIDR 校验，并支持启动时加载的 Cloudflare Turnstile 验证。
 
 ---
@@ -59,7 +59,13 @@ go run ./cmd/airblog
 
 默认情况下，SQLite 数据库保存在 `data/airblog.sqlite3`，文章附件保存在 `data/airblog.sqlite3.attachments/`。
 
-**从旧版升级前请先备份。** 本版首次启动时会把数据库升级到 v3，旧版程序无法直接读取 v3。请在停服后一起备份 SQLite 数据库、附件目录和已启用的验证配置。文稿 ZIP 只包含文章文本和元数据。
+**从旧版升级前请先备份。** 首次启动会把数据库升级到 v4，旧版程序无法直接读取。请停服并一起备份 SQLite 数据库、附件目录和已启用的验证配置。文稿 ZIP 不含图片文件、附件和历史版本。
+
+### 写作与恢复
+
+- 在编辑器点「插入图片」，也可以在正文粘贴或拖入 PNG、JPEG、GIF、WebP 图片，单张上限 10 MiB。图片与文章一起发布。「添加附件」仍用于文末下载。
+- 在「历史版本」中选择旧稿，核对标题、别名和正文后再保存。每篇文章保留最近 10 份旧稿，后台和 MCP 的修改都会记录。恢复文稿沿用当前的附件和发布状态。
+- 读者和作者都能「复制永久链接」。草稿、未到发布时间的文章和回收站内容不会通过永久链接公开。
 
 ### 构建单文件二进制
 
@@ -100,7 +106,7 @@ AirBlog 通过环境变量进行配置：
 AirBlog 在 `/mcp` 提供基于 Streamable HTTP 的 MCP 接口：
 
 1. 登录 `/admin/`，进入 **Agent 管理**（`/admin/agents`）。
-2. 创建新令牌并选择 **只读** 或 **编辑** 权限（令牌仅展示一次，请妥善保存）。
+2. 创建新令牌并选择 **只读**、**仅草稿** 或 **编辑和发布** 权限。令牌仅展示一次，请妥善保存。
 3. 在 MCP 客户端中配置服务地址 `http://127.0.0.1:8080/mcp`，并附加请求头 `Authorization: Bearer <令牌>`。
 
 Codex CLI 接入示例：
@@ -110,12 +116,13 @@ export AIRBLOG_MCP_TOKEN="<your-agent-token>"
 codex mcp add airblog --url http://127.0.0.1:8080/mcp --bearer-token-env-var AIRBLOG_MCP_TOKEN
 ```
 
-内置 MCP 工具列表：
+| 权限 | 可用工具与范围 |
+| --- | --- |
+| 只读 `read` | `list_posts`、`get_post`、`site_stats`，可查看草稿、定时和已发布文章及统计汇总 |
+| 仅草稿 `draft` | 包含只读能力，另可用 `save_post`、`import_markdown` 新建、导入和修改草稿 |
+| 编辑和发布 `write` | 可编辑所有未移入回收站的文章，另可用 `set_publication` 发布、定时或下架 |
 
-- **只读权限**：`list_posts`、`get_post`、`site_stats`
-- **编辑权限**：`save_post`、`import_markdown`、`set_publication`
-
-只读权限可以查看草稿。用 `list_posts` 的 `query` 查标题、别名片段或精确的 `/posts/别名` 路径，用 `status` 筛选 `draft`、`scheduled` 或 `published`。更新文章时省略 `slug` 即可保留原链接。
+用 `list_posts` 的 `query` 查标题、别名片段或精确的 `/posts/别名`、`/p/文章编号` 路径，用 `status` 筛选 `draft`、`scheduled` 或 `published`。更新文章时省略 `slug` 即可保留原链接。
 
 ---
 
@@ -126,7 +133,7 @@ go vet ./...
 go test -count=1 ./...
 ```
 
-浏览器导航回归测试位于 [`tests/navigation.test.cjs`](tests/navigation.test.cjs)，并在 [GitHub Actions 构建工作流](.github/workflows/build.yml) 中自动执行。
+手动触发 [GitHub Actions 构建工作流](.github/workflows/build.yml) 后，Chrome 会在临时数据库上执行[导航](tests/navigation.test.cjs)和[编辑器](tests/editor.test.cjs)回归用例。
 
 更多架构设计、附件管理、Turnstile 配置及部署说明，请参阅 [`docs/initial-framework.md`](docs/initial-framework.md)。
 

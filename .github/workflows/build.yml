@@ -54,17 +54,20 @@ jobs:
           mkdir -p dist
           go build -mod=readonly -trimpath -ldflags='-s -w' -o dist/airblog ./cmd/airblog
 
-      - name: Test navigation in Chrome with a temporary database
+      - name: Test navigation and editing in Chrome with a temporary database
         shell: bash
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-save --no-package-lock --no-audit --no-fund playwright@1.66.0
           export AIRBLOG_TEST_URL=http://127.0.0.1:18080
+          password="$(openssl rand -hex 24)"
           AIRBLOG_ADDR=127.0.0.1:18080 AIRBLOG_DB="$RUNNER_TEMP/test.sqlite3" \
-            AIRBLOG_ADMIN_PASSWORD="$(openssl rand -hex 24)" ./dist/airblog &
+            AIRBLOG_ADMIN_PASSWORD="$password" ./dist/airblog &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           curl -fsS --retry 5 --retry-connrefused --retry-delay 1 "$AIRBLOG_TEST_URL/healthz"
-          NODE_PATH="$RUNNER_TEMP/browser/node_modules" CHROME_CHANNEL=chrome node --test tests/navigation.test.cjs
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules" CHROME_CHANNEL=chrome
+          node --test tests/navigation.test.cjs
+          AIRBLOG_TEST_PASSWORD="$password" node --test tests/editor.test.cjs
 
       - name: Generate checksum
         working-directory: dist

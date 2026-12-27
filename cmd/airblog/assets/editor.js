@@ -129,6 +129,14 @@
       let url
       try { url = new URL(value, base) } catch { continue }
       if (!['https:', 'http:'].includes(url.protocol) && !(link && ['mailto:', 'tel:'].includes(url.protocol))) continue
+      // A draft or pending image needs the admin cookie. Never put that
+      // private preview route in Markdown or rewrite an external image.
+      if (!link && value.startsWith('/images/') && url.origin === location.origin) {
+        const image = url.pathname.match(/^\/images\/([A-Z2-7]{26,64})$/)
+        if (image && form.querySelector('[data-inline][data-id="' + image[1] + '"]:not([data-removed])')) {
+          url.pathname = '/admin' + url.pathname
+        }
+      }
       node.setAttribute(attr, url.href)
       if (link) {
         node.target = '_blank'
@@ -297,7 +305,7 @@
     if (response.status === 413) return showSaveError('请求过大。请检查正文大小和服务器上传限制。')
     if (response.status === 409 || response.status === 422) {
       const problem = await response.json()
-      if (problem.conflict) return showSaveError('文章已有新版本。请对照最新版本合并修改，再从新标签页保存。', 'conflict')
+      if (problem.conflict) return showSaveError(problem.error, 'conflict')
       // The server rolled back this request. Never retry a changed snapshot.
       if (problem.wentLive && body.has('check_scheduled')) {
         const message = body.get('publication') === 'schedule'
@@ -358,7 +366,8 @@
     body.set('publication', action)
     // Ordinary edits keep the caret, undo history and any typing during the request.
     // New posts, file changes and publication controls need a fresh server view.
-    const stay = action === 'keep' && body.get('id') !== '0' && schedule.value === schedule.defaultValue &&
+    const stay = action === 'keep' && !form.querySelector('.version-notice') &&
+      body.get('id') !== '0' && schedule.value === schedule.defaultValue &&
       !body.has('add_file') && !body.has('remove_file')
     editedDuringSave = false
     saveAgain = false

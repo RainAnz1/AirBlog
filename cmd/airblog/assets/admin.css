@@ -129,6 +129,17 @@ input:not([type=file], #title):focus-visible, select:focus-visible { border-colo
 .endpoint label { display: flex; align-items: baseline; }
 .copy-field { margin-top: .5rem; }
 
+/* Revision history */
+.versions header, .versions li { padding: 1.25rem clamp(1rem, 3vw, 1.6rem); overflow-wrap: anywhere; }
+.versions header p { margin-top: .5rem; }
+.versions ol { padding: 0; list-style: none; }
+.versions li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; border-top: 1px solid var(--line); }
+.versions li div { flex: 1 1 14rem; min-width: 0; }
+.versions h3 { margin-block: .2rem; font-size: 1rem; }
+.version-notice { display: flex; align-items: center; gap: .5rem 1rem; flex-wrap: wrap; background: var(--accent-soft); padding: 1rem; border-radius: .75rem; margin-bottom: 1rem; font-size: .9rem; }
+.version-notice p { flex: 1 1 20rem; }
+.version-notice a { color: var(--accent); }
+
 /* Editor */
 .editor-bar { position: sticky; top: 0; z-index: 2; padding: .85rem max(1.5rem, (100% - 76rem) / 2); background: var(--surface); border-bottom: 1px solid var(--line); }
 .editor-bar h1 { border-left: 1px solid var(--border); padding-left: 1rem; margin-left: .25rem; font-size: 1.07rem; letter-spacing: 0; }
@@ -153,10 +164,14 @@ input:not([type=file], #title):focus-visible, select:focus-visible { border-colo
 .editor textarea, #rendered { padding: 1.5rem var(--gutter); height: max(24rem, calc(100dvh - 24rem)); overflow: auto; }
 .editor textarea { resize: vertical; font: 1rem/1.95 var(--mono); }
 #rendered > :first-child { margin-top: 0; }
-.editor-footer { padding: .95rem var(--gutter); border-bottom: none; color: var(--muted); font-size: .83rem; }
+.editor-footer { flex-wrap: wrap; padding: .95rem var(--gutter); border-bottom: none; color: var(--muted); font-size: .83rem; }
+.editor-footer .actions { flex-wrap: wrap; }
+.editor-footer .button { padding-inline: .85rem; }
 .editor-footer > span { text-align: right; }
 #save-pending { display: block; color: var(--accent); }
-.editor.dragging-files { outline: 2px dashed var(--accent); outline-offset: -3px; }
+#editor .dragging-files { outline: 2px dashed var(--accent); outline-offset: -3px; }
+#attachment-drop { margin-top: .5rem; padding: .65rem; border: 1px dashed var(--border); border-radius: .65rem; text-align: center; }
+#attachment-drop.dragging-files { background: var(--accent-soft); }
 #attachments { padding: 0 var(--gutter) 1.25rem; }
 #attachments .hint { font-size: .82rem; }
 #attachment-alert { margin-top: .5rem; color: var(--error); font-size: .88rem; }
@@ -164,6 +179,7 @@ input:not([type=file], #title):focus-visible, select:focus-visible { border-colo
 #attachment-list .file-row { background: var(--soft); padding-block: .55rem; }
 #attachment-list .file-row:first-child { margin-top: .85rem; }
 #attachment-list .text-button { font-size: .83rem; color: var(--accent); }
+#attachment-list [data-removed] [data-insert] { display: none; }
 #attachment-list [data-remove] { color: var(--muted); }
 #attachment-list [data-remove]:hover, #attachment-list [data-failed] small { color: var(--error); }
 #attachment-list [data-removed] .file-name { text-decoration: line-through; color: var(--muted); }
@@ -251,6 +267,8 @@ input[type=datetime-local] { appearance: none; max-width: 100%; }
   .editor-settings label, .filters label, .library-search input { font-size: 1rem; }
 }
 @media (max-width: 34rem) {
+  .editor-footer .button { padding-inline: .65rem; }
+  .editor-footer .actions { gap: .5rem; }
   .actions { gap: .5rem; }
   .actions .button { font-size: .85rem; padding-inline: .8rem; }
   .page-heading .actions { width: 100%; }

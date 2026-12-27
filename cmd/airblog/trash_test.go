@@ -32,8 +32,7 @@ func TestTrashLifecycleAfterV2Upgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Recreate the v2 schema without disturbing the post or its linked file.
-	if _, err := a.db.ExecContext(ctx, `DROP INDEX posts_trashed_at; ALTER TABLE posts DROP COLUMN trashed_at;
-		DROP TABLE post_sequence; PRAGMA user_version = 2;`); err != nil {
+	if _, err := a.db.ExecContext(ctx, downgradeToV2); err != nil {
 		t.Fatal(err)
 	}
 	if err := migrate(ctx, a.db); err != nil {

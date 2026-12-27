@@ -77,7 +77,7 @@
     const input = key === 'url' || code ? null : document.getElementById(key)
     if (!code && !input && key !== 'url') return
     const value = code ? code.textContent : input ? input.value :
-      document.querySelector('link[rel=canonical]')?.href || location.origin + location.pathname
+      new URL(button.dataset.permalink, location.origin).href
     const label = button.lastChild
     const initial = label.textContent
     // Preserve keyboard focus while suppressing repeated activations.
@@ -97,6 +97,8 @@
           link = document.createElement('input')
           link.id = 'article-url'
           link.readOnly = true
+          // Enter while copying a link must never submit the surrounding editor.
+          link.setAttribute('form', '')
           link.setAttribute('aria-label', '文章链接')
           button.after(link)
         }

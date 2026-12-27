@@ -40,8 +40,8 @@ type postInput struct {
 	Title       string `json:"title"`
 	Slug        string `json:"slug,omitempty" jsonschema:"Omit or leave blank to keep the existing URL when editing or generate one from the title when creating a post."`
 	Markdown    string `json:"markdown"`
-	Publication string `json:"publication,omitempty" jsonschema:"keep, draft, publish, or schedule. Defaults to keep."`
-	Schedule    string `json:"schedule,omitempty" jsonschema:"Scheduled time in RFC 3339 with an explicit offset."`
+	Publication string `json:"publication,omitempty" jsonschema:"keep (default) or draft. Only publishing agents may also use publish or schedule."`
+	Schedule    string `json:"schedule,omitempty" jsonschema:"For publishing agents only. Scheduled time in RFC 3339 with an explicit offset."`
 
 	// In the editor, clearing the slug explicitly asks for a new one.
 	// MCP clients may omit it when replacing an article's content.
@@ -49,6 +49,8 @@ type postInput struct {
 	// A scheduled article can go live without a revision change. The web
 	// editor requests a warning before saving over that newly public version.
 	checkScheduled bool
+	// Set by the authenticated MCP handler, never by the caller.
+	draftOnly bool
 }
 
 var (
@@ -106,8 +108,7 @@ func editorText(body string) string {
 }
 
 func (input postInput) matches(current post) bool {
-	return input.Title == current.Title && input.Slug == current.Slug &&
-		(input.Markdown == current.Markdown || (input.fromEditor && editorText(current.Markdown) == input.Markdown))
+	return input.Title == current.Title && input.Slug == current.Slug && input.Markdown == current.Markdown
 }
 
 func preparePost(input postInput) (postInput, error) {
@@ -129,6 +130,12 @@ func preparePost(input postInput) (postInput, error) {
 		return input, validationError("编辑现有文章时需要提供当前版本")
 	}
 	if input.Publication == "" {
+		input.Publication = "keep"
+	}
+	if input.draftOnly {
+		if (input.Publication != "keep" && input.Publication != "draft") || input.Schedule != "" {
+			return input, validationError("仅草稿权限不能发布或定时发布文章")
+		}
 		input.Publication = "keep"
 	}
 	return input, nil
@@ -232,11 +239,15 @@ func (a *app) listPosts(ctx context.Context, page int, filter postFilter) ([]pos
 		query += " AND publish_at IS NULL"
 	}
 	if filter.Query != "" {
+		id, hasPermalink := permalinkID(filter.Query)
 		slug, hasPath := strings.CutPrefix(filter.Query, "/posts/")
 		switch {
 		case filter.Public:
 			query += " AND instr(lower(title), lower(?)) > 0"
 			args = append(args, filter.Query)
+		case hasPermalink:
+			query += " AND id = ?"
+			args = append(args, id)
 		case hasPath && validSlug(slug):
 			query += " AND slug = ?"
 			args = append(args, slug)
@@ -282,6 +293,27 @@ func (a *app) savePostWithFiles(ctx context.Context, input postInput, add, remov
 	if err != nil {
 		return post{}, err
 	}
+	contentOnly := input.Publication == "keep" && len(add) == 0 && len(remove) == 0
+	if input.ID > 0 && input.fromEditor {
+		// Resolve textarea line endings before parsing image references. The
+		// UPDATE below still checks this revision if another save intervenes.
+		current, err := a.getPost(ctx, input.ID)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && current.Revision != input.Revision) {
+			return post{}, errPostChanged
+		}
+		if err != nil {
+			return post{}, err
+		}
+		if editorText(current.Markdown) == input.Markdown {
+			input.Markdown = current.Markdown
+		}
+		if contentOnly && input.matches(current) {
+			return current, nil
+		}
+	}
+	// Parse once at save time, outside the transaction, instead of reparsing
+	// the entire article for each visitor's individual image requests.
+	images := inlineImages(input.Markdown)
 	// A failed edit or revision conflict must leave downloads exactly as they were.
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -296,10 +328,10 @@ func (a *app) savePostWithFiles(ctx context.Context, input postInput, add, remov
 		return post{}, err
 	}
 	var scheduledUntil *time.Time
-	contentOnly := input.Publication == "keep" && len(add) == 0 && len(remove) == 0
-	if input.ID > 0 && (contentOnly || input.checkScheduled || input.Slug == "") {
+	compareContent := contentOnly && !input.fromEditor
+	if input.ID > 0 && (compareContent || input.draftOnly || input.checkScheduled || input.Slug == "") {
 		columns := savedColumns
-		if contentOnly {
+		if compareContent {
 			columns = postColumns
 		}
 		current, err := scanPost(tx.QueryRowContext(ctx, "SELECT "+columns+" FROM posts WHERE id = ? AND revision = ? AND trashed_at IS NULL",
@@ -310,10 +342,13 @@ func (a *app) savePostWithFiles(ctx context.Context, input postInput, add, remov
 		if err != nil {
 			return post{}, err
 		}
+		if input.draftOnly && current.PublishAt != nil {
+			return post{}, validationError("仅草稿权限不能修改已发布或定时发布的文章")
+		}
 		if input.Slug == "" {
 			input.Slug = current.Slug
 		}
-		if contentOnly && input.matches(current) {
+		if compareContent && input.matches(current) {
 			return current, nil
 		}
 		if input.checkScheduled {
@@ -356,6 +391,9 @@ func (a *app) savePostWithFiles(ctx context.Context, input postInput, add, remov
 		return post{}, fmt.Errorf("save post: %w", err)
 	}
 	if err := a.updateAttachments(ctx, tx, item.ID, files, remove); err != nil {
+		return post{}, err
+	}
+	if err := a.updateInlineImages(ctx, tx, item, images, input.fromEditor); err != nil {
 		return post{}, err
 	}
 	if scheduledUntil != nil && !scheduledUntil.After(a.now()) {

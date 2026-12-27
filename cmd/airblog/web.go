@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -63,6 +64,7 @@ type view struct {
 	Year                          int
 	Article                       *renderedArticle
 	Form                          postInput
+	SourceRevision                int64
 	Attachments                   []attachment
 	Schedule, Zone                string
 	Prev, Next                    string
@@ -83,10 +85,12 @@ func (a *app) routes() http.Handler {
 	}
 	mux.HandleFunc("GET /{$}", a.requireVisit(a.home))
 	mux.HandleFunc("GET /posts/{slug}", a.requireVisit(a.readPost))
+	mux.HandleFunc("GET /p/{id}", a.requireVisit(a.followPermalink))
 	mux.HandleFunc("GET /feed.xml", a.feed)
 	mux.HandleFunc("GET /sitemap.xml", a.sitemap)
 	mux.HandleFunc("GET /robots.txt", a.robots)
 	mux.HandleFunc("GET /downloads/{id}", a.requireVisit(a.downloadAttachment))
+	mux.HandleFunc("GET /images/{id}", a.requireVisit(a.publicImage))
 	mux.HandleFunc("POST /turnstile/verify", a.verifyVisit)
 	mux.HandleFunc("GET /turnstile/verify", a.verifyVisit)
 	mux.Handle("GET /style.css", http.FileServerFS(webFiles))
@@ -107,6 +111,8 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /admin/posts/new", a.requireAdmin(a.editPost))
 	mux.HandleFunc("GET /admin/posts/export.zip", a.requireAdmin(a.exportPosts))
 	mux.HandleFunc("GET /admin/posts/{id}", a.requireAdmin(a.editPost))
+	mux.HandleFunc("GET /admin/posts/{id}/history", a.requireAdmin(a.historyPage))
+	mux.HandleFunc("GET /admin/posts/{id}/history/{revision}", a.requireAdmin(a.editPost))
 	mux.HandleFunc("POST /admin/posts/{id}/{action}", a.requireAdmin(a.manageTrash))
 	mux.HandleFunc("POST /admin/posts/save", a.requireAdmin(a.submitPost))
 	mux.HandleFunc("POST /admin/posts/import", a.requireAdmin(a.importPost))
@@ -115,6 +121,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /admin/attachments/{id}", a.requireAdmin(a.writeAttachment))
 	mux.HandleFunc("DELETE /admin/attachments/{id}", a.requireAdmin(a.cancelAttachment))
 	mux.HandleFunc("GET /admin/attachments/{id}", a.requireAdmin(a.adminDownload))
+	mux.HandleFunc("GET /admin/images/{id}", a.requireAdmin(a.adminImage))
 	mux.HandleFunc("GET /admin/traffic", a.requireAdmin(a.traffic))
 	mux.HandleFunc("GET /admin/agents", a.requireAdmin(a.agentPage))
 	mux.HandleFunc("POST /admin/agents", a.requireAdmin(a.issueAgent))
@@ -165,7 +172,9 @@ func (a *app) templates() *template.Template {
 		"siteName":        func() string { return a.config.siteName },
 		"siteDescription": func() string { return a.config.siteDescription },
 		"discovery":       a.discoveryEnabled,
+		"permalink":       func(id int64) string { return a.config.siteURL + "/p/" + strconv.FormatInt(id, 10) },
 		"attachmentLimit": func() int64 { return maxAttachmentSize },
+		"imageLimit":      func() int64 { return maxImageSize },
 		"markdownLimit":   func() int { return maxMarkdown },
 		"importLimit":     func() int { return maxMarkdownFile },
 		"date":            func(t time.Time) string { return t.In(a.zone).Format("2006 年 01 月 02 日") },
@@ -342,6 +351,7 @@ func (a *app) readPost(w http.ResponseWriter, r *http.Request) {
 		a.internalError(w, err)
 		return
 	}
+	files = slices.DeleteFunc(files, func(file attachment) bool { return file.Inline })
 	newer, older, err := a.adjacentPosts(r.Context(), item)
 	if err != nil {
 		a.internalError(w, err)
@@ -382,10 +392,33 @@ func (a *app) previewPost(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(article.Content)
 }
 
+func (a *app) historyPage(w http.ResponseWriter, r *http.Request) {
+	id, ok := positiveID(r.PathValue("id"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	item, versions, err := a.postHistory(r.Context(), id)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		a.internalError(w, err)
+		return
+	}
+	a.render(w, http.StatusOK, "history", view{Title: "历史版本", Section: "posts", Post: item,
+		Posts: versions, ListQuery: querySuffix(a.listingParams(r, false))})
+}
+
 func (a *app) editPost(w http.ResponseWriter, r *http.Request) {
 	data := view{Title: "新建文章", Section: "posts", Zone: a.zone.String(), ListQuery: querySuffix(a.listingParams(r, false))}
 	if r.PathValue("id") != "" {
-		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		id, ok := positiveID(r.PathValue("id"))
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
 		item, err := a.getPost(r.Context(), id)
 		if errors.Is(err, sql.ErrNoRows) {
 			http.NotFound(w, r)
@@ -400,7 +433,26 @@ func (a *app) editPost(w http.ResponseWriter, r *http.Request) {
 		if item.Status == "scheduled" {
 			data.Schedule = item.PublishAt.In(a.zone).Format("2006-01-02T15:04")
 		}
-		if data.Form.Title != item.Title {
+		if raw := r.PathValue("revision"); raw != "" {
+			revision, valid := positiveID(raw)
+			if !valid {
+				http.NotFound(w, r)
+				return
+			}
+			old, err := a.postVersion(r.Context(), item.ID, revision)
+			if errors.Is(err, sql.ErrNoRows) {
+				http.Error(w, "此版本已不可用，请返回历史版本列表查看。", http.StatusNotFound)
+				return
+			}
+			if err != nil {
+				a.internalError(w, err)
+				return
+			}
+			// Load old text without mutating the article. Keep the current revision
+			// for conflict detection, and the live attachment set and schedule.
+			data.Title, data.SourceRevision = "恢复文稿", old.Revision
+			data.Form.Title, data.Form.Slug, data.Form.Markdown = editableTitle(old.Title), old.Slug, old.Markdown
+		} else if data.Form.Title != item.Title {
 			data.Notice = "旧版标题已整理为单行，请核对。保存后才会更新原文。"
 		} else if r.URL.Query().Get("saved") == "1" {
 			data.Notice = "文章已保存。"
@@ -453,6 +505,10 @@ func (a *app) editorProblem(r *http.Request, id int64, cause error) (saveProblem
 			trashSlug = slug
 		default:
 			problem.Conflict = true
+			problem.Message = "文章已有新版本。请对照最新版本合并修改，再从新标签页保存。"
+		}
+		if len(r.PostForm["add_file"]) > 0 {
+			problem.Message += "复制正文不会带上待保存的文件。请先点击下方文件名下载原件，合并时重新上传并替换图片链接。"
 		}
 	case errors.As(cause, &reserved):
 		trashSlug = string(reserved)
@@ -517,11 +573,17 @@ func (a *app) submitPost(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(problem)
 			return
 		}
+		var sourceRevision int64
 		if id > 0 {
 			item, _ = a.getPost(r.Context(), id)
+			// Preserve the recovery warning across plain HTML validation errors.
+			// Only the actual post revision above controls the write.
+			if source, ok := positiveID(form.Get("source_revision")); ok && source < revision && item.ID == id {
+				sourceRevision = source
+			}
 		}
 		a.renderEditor(w, r, code, view{Title: "保存文章", Section: "posts", Error: problem.Message, ListQuery: querySuffix(filters),
-			Post: item, Form: input, Schedule: schedule, Zone: a.zone.String()})
+			Post: item, Form: input, SourceRevision: sourceRevision, Schedule: schedule, Zone: a.zone.String()})
 		return
 	}
 	filters.Set("saved", "1")
@@ -568,8 +630,7 @@ func (a *app) importPost(w http.ResponseWriter, r *http.Request) {
 	a.render(w, http.StatusOK, "edit", data)
 }
 
-// Match the paths stored by recordView, including percent-encoded article
-// links pasted from the address bar. Never treat a different site as this blog.
+// Match same-site article and sharing URLs, including percent-encoded paths.
 func (a *app) blogPath(value, host string) (string, bool) {
 	u, err := url.Parse(value)
 	if err != nil || u.User != nil || u.Opaque != "" {
@@ -587,6 +648,9 @@ func (a *app) blogPath(value, host string) (string, bool) {
 	}
 	if u.Path == "/" {
 		return "/", true
+	}
+	if _, ok := permalinkID(u.Path); ok {
+		return u.Path, true
 	}
 	slug, ok := strings.CutPrefix(u.Path, "/posts/")
 	if !ok || !validSlug(slug) {
@@ -607,10 +671,24 @@ func (a *app) traffic(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if data.FilterPath != "" {
-		if path, ok := a.blogPath(data.FilterPath, r.Host); ok {
-			data.FilterPath = path
+		path, ok := a.blogPath(data.FilterPath, r.Host)
+		if !ok {
+			data.Error = "请输入 /、/posts/文章别名、/p/文章编号或本站的完整文章链接。"
+		} else if id, shared := permalinkID(path); shared {
+			// Visits are recorded on the destination page, never on the redirect.
+			var slug string
+			err := a.db.QueryRowContext(r.Context(), "SELECT slug FROM posts WHERE id = ?", id).Scan(&slug)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				data.Error = "找不到对应文章，请用访问时的文章路径查询。"
+			case err != nil:
+				a.internalError(w, err)
+				return
+			default:
+				data.FilterPath = "/posts/" + slug
+			}
 		} else {
-			data.Error = "请输入 /、/posts/文章别名或本站的完整文章链接。"
+			data.FilterPath = path
 		}
 	}
 	if data.Error != "" {

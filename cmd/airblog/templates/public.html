@@ -218,7 +218,8 @@
     {{end}}
     <div class="reader-actions">
       {{template "backToList" "返回文章列表"}}
-      <button type="button" class="button js-only" data-copy="url" aria-live="polite">{{template "icon" "Copy"}}复制链接</button>
+      <button type="button" class="button js-only" data-copy="url" data-permalink="{{permalink .Post.ID}}" aria-live="polite">{{template "icon" "Copy"}}复制永久链接</button>
+      <noscript><a href="{{permalink .Post.ID}}">永久链接</a></noscript>
     </div>
     <template id="code-tools">
       <div class="code-tools">

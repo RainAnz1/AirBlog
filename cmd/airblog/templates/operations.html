@@ -49,6 +49,8 @@
   {{end}}
 </main></body></html>{{end}}
 
+{{define "agentPermission"}}{{if eq . "write"}}编辑和发布{{else if eq . "draft"}}仅草稿{{else}}只读{{end}}{{end}}
+
 {{define "agents"}}{{template "head" .}}
 <body class="admin">{{template "adminNav" .}}
 <main class="admin-shell">
@@ -60,7 +62,7 @@
       <h2>令牌 #{{.ID}} · {{.Name}}</h2>
       <a class="text-button" href="/admin/agents">隐藏令牌</a>
     </div>
-    <p class="hint">权限为{{if eq .Permission "write"}}编辑和发布{{else}}只读{{end}}。令牌只显示一次，请复制后妥善保存。</p>
+    <p class="hint">权限为{{template "agentPermission" .Permission}}。令牌只显示一次，请复制后妥善保存。</p>
     <div class="copy-field">
       <input id="agent-token" type="text" aria-label="令牌 #{{.ID}}" autocomplete="off" spellcheck="false" value="{{.Token}}" readonly>
       <button type="button" class="button primary js-only" data-copy="agent-token" aria-live="polite">{{template "icon" "Copy"}}复制令牌</button>
@@ -68,10 +70,10 @@
   </section>{{end}}
   <section class="panel agent-create">
     <h2>添加 Agent</h2>
-    <p class="hint" id="permission-hint">只读 Agent 可查看所有文章（含草稿）和访问统计汇总。有编辑权限的 Agent 还可直接修改或下架已发布的文章。</p>
+    <p class="hint" id="permission-hint">所有 Agent 都能查看文章（含草稿和定时文章）及访问统计汇总。「仅草稿」可新建、导入和修改草稿。只有「编辑和发布」可修改已发布或定时文章，以及发布、定时发布或下架文章。</p>
     <form class="filters" id="issue-agent" action="/admin/agents" method="post">
       <label for="agent-name">名称<input name="name" id="agent-name" placeholder="例如 写作助手" maxlength="80" required></label>
-      <label for="permission">权限<select id="permission" name="permission" aria-describedby="permission-hint"><option value="read">只读</option><option value="write">编辑和发布</option></select></label>
+      <label for="permission">权限<select id="permission" name="permission" aria-describedby="permission-hint"><option value="read">只读</option><option value="draft">仅草稿</option><option value="write">编辑和发布</option></select></label>
       <button class="button primary" data-confirm="创建新令牌">{{template "icon" "Plus"}}创建令牌</button>
     </form>
     <div class="endpoint">
@@ -91,7 +93,7 @@
           <small>#{{.ID}} · 签发于 {{stamp .CreatedAt}}</small>
           {{with .RevokedAt}}<small>撤销于 {{stamp .}}</small>{{end}}
         </td>
-        <td data-label="权限">{{if eq .Permission "write"}}编辑和发布{{else}}只读{{end}}</td>
+        <td data-label="权限">{{template "agentPermission" .Permission}}</td>
         <td class="record-status">{{if .RevokedAt}}<span class="status">已撤销</span>{{else}}<span class="status published">启用</span>{{end}}</td>
         <td class="record-actions">{{if not .RevokedAt}}
           <form action="/admin/agents/{{.ID}}/revoke" method="post">

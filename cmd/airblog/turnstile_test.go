@@ -70,7 +70,7 @@ func TestTurnstileBoundaries(t *testing.T) {
 		}
 		return send(t, handler, req, code)
 	}
-	for _, path := range []string{"/", "/?archive=1", "/?q=Members", "/posts/members"} {
+	for _, path := range []string{"/", "/?archive=1", "/?q=Members", "/posts/members", "/p/1", "/images/unknown"} {
 		w := get(path, nil, 200)
 		s := w.Body.String()
 		if strings.Contains(s, `href="/admin`) || strings.Contains(s, "后台登录") {

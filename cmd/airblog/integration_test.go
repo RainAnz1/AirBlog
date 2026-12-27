@@ -217,6 +217,9 @@ func TestMCPAgentPermissionsAndPublishing(t *testing.T) {
 		current.Title != edit.Title || current.Markdown != edit.Markdown {
 		t.Fatalf("edited post at original URL: %+v, %v", current, err)
 	}
+	if old, err := a.postVersion(ctx, published.ID, published.Revision); err != nil || old.Markdown != published.Markdown {
+		t.Fatalf("missing history after MCP edit: %+v, %v", old, err)
+	}
 	if _, err := a.savePost(ctx, postInput{Title: "Draft copy", Slug: "agent-note-copy"}); err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +232,8 @@ func TestMCPAgentPermissionsAndPublishing(t *testing.T) {
 		{mcpPage{Query: "  Renamed  "}, []string{"agent-note"}},
 		{mcpPage{Query: "agent", Status: "draft"}, []string{"agent-note-copy"}},
 		{mcpPage{Query: "/posts/agent-note"}, []string{"agent-note"}},
+		{mcpPage{Query: "/p/1"}, []string{"agent-note"}},
+		{mcpPage{Query: "/p/1", Status: "draft"}, nil},
 		{mcpPage{Query: " " + strings.Repeat("文", 150) + " "}, nil},
 	} {
 		result, err := readonly.CallTool(ctx, &mcp.CallToolParams{Name: "list_posts", Arguments: tc.input})

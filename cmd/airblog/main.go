@@ -162,10 +162,10 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version == 3 {
+	if version == 4 {
 		return nil
 	}
-	if version < 0 || version > 2 {
+	if version < 0 || version > 3 {
 		return fmt.Errorf("unsupported database version %d", version)
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -173,7 +173,18 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `
+	if version < 3 {
+		if _, err := tx.ExecContext(ctx, schemaV3); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, schemaV4); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+const schemaV3 = `
 		CREATE TABLE IF NOT EXISTS posts (
 			id INTEGER PRIMARY KEY, title TEXT NOT NULL, slug TEXT NOT NULL UNIQUE,
 			markdown TEXT NOT NULL, publish_at INTEGER, updated_at INTEGER NOT NULL,
@@ -200,13 +211,31 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		CREATE INDEX posts_trashed_at ON posts(trashed_at DESC, id DESC) WHERE trashed_at IS NOT NULL;
 		CREATE TABLE post_sequence (last_id INTEGER NOT NULL);
 		INSERT INTO post_sequence SELECT COALESCE(MAX(id), 0) FROM posts;
-		PRAGMA user_version = 3;
-	`)
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
-}
+	`
+
+const schemaV4 = `
+		ALTER TABLE attachments ADD COLUMN inline_image INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE attachments ADD COLUMN in_body INTEGER NOT NULL DEFAULT 0;
+		CREATE TABLE post_history (
+			post_id INTEGER NOT NULL REFERENCES posts(id), revision INTEGER NOT NULL,
+			title TEXT NOT NULL, slug TEXT NOT NULL, updated_at INTEGER NOT NULL,
+			markdown TEXT NOT NULL, PRIMARY KEY (post_id, revision)
+		) WITHOUT ROWID;
+		CREATE TRIGGER save_post_history BEFORE UPDATE OF title, slug, markdown ON posts
+		WHEN OLD.title <> NEW.title OR OLD.slug <> NEW.slug OR OLD.markdown <> NEW.markdown
+		BEGIN
+			INSERT INTO post_history (post_id, revision, title, slug, updated_at, markdown)
+			VALUES (OLD.id, OLD.revision, OLD.title, OLD.slug, OLD.updated_at, OLD.markdown);
+			DELETE FROM post_history WHERE post_id = OLD.id AND revision NOT IN (
+				SELECT revision FROM post_history WHERE post_id = OLD.id ORDER BY revision DESC LIMIT 10
+			);
+		END;
+		CREATE TRIGGER purge_post_history AFTER DELETE ON posts
+		BEGIN
+			DELETE FROM post_history WHERE post_id = OLD.id;
+		END;
+		PRAGMA user_version = 4;
+	`
 
 func run() error {
 	cfg, err := readConfig()

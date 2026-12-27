@@ -22,6 +22,34 @@ const maxMarkdownFile = maxMarkdown + (4 << 10)
 
 var markdownRenderer = goldmark.New(goldmark.WithExtensions(extension.GFM))
 
+func inlineImageID(destination string) (string, bool) {
+	id, ok := strings.CutPrefix(destination, "/images/")
+	if i := strings.IndexAny(id, "?#"); i >= 0 {
+		id = id[:i]
+	}
+	return id, ok && attachmentID.MatchString(id)
+}
+
+// Only image nodes grant access. Paths in comments, code samples, ordinary
+// links and external URLs must not keep a removed illustration public.
+func inlineImages(markdown string) []string {
+	ids := []string{}
+	if !strings.Contains(markdown, "/images/") {
+		return ids
+	}
+	doc := markdownRenderer.Parser().Parse(text.NewReader([]byte(markdown)))
+	_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if image, ok := node.(*ast.Image); entering && ok {
+			if id, local := inlineImageID(string(image.Destination)); local {
+				ids = append(ids, id)
+			}
+			return ast.WalkSkipChildren, nil
+		}
+		return ast.WalkContinue, nil
+	})
+	return ids
+}
+
 // Use the first prose paragraph and image in the bounded listing fragment.
 // Keep these as ordinary strings so html/template escapes both independently.
 func (p *post) summarize(wantCover bool) {
@@ -44,8 +72,10 @@ func (p *post) summarize(wantCover bool) {
 			if !wantCover || p.Cover != "" {
 				return ast.WalkSkipChildren, nil
 			}
-			if u, err := url.Parse(string(n.Destination)); err == nil &&
-				((u.Scheme == "https" && u.Host != "") || strings.HasPrefix(u.String(), "/assets/")) {
+			destination := string(n.Destination)
+			_, inline := inlineImageID(destination)
+			if u, err := url.Parse(destination); err == nil &&
+				((u.Scheme == "https" && u.Host != "") || strings.HasPrefix(destination, "/assets/") || inline) {
 				p.Cover = u.String()
 			}
 			return ast.WalkSkipChildren, nil
