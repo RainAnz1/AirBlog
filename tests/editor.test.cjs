@@ -20,6 +20,21 @@ test('paste, preview, publish and restore an illustrated draft', {
   await page.waitForURL(new URL('/admin/', base).href)
   await page.goto('/admin/posts/new')
   await page.locator('#title').fill('Illustrated draft')
+  const body = page.locator('#markdown')
+  const rows = page.locator('#attachment-list li')
+  async function drop(target, name, type) {
+    await target.evaluate((node, { name, type }) => {
+      const dataTransfer = new DataTransfer()
+      dataTransfer.items.add(new File(['not an image'], name, { type }))
+      node.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }))
+    }, { name, type })
+  }
+  // An unsupported image dropped into the body must never become a download.
+  await drop(body, 'photo.heic', 'image/heic')
+  assert.equal(await rows.locator('small').count(), 1)
+  assert.match(await rows.locator('small').innerText(), /正文只支持/)
+  assert.equal(await body.inputValue(), '')
+  await rows.locator('[data-remove]').click()
 
   // Hold the chunk until the author has continued writing and opened preview.
   let release, uploading
@@ -30,7 +45,6 @@ test('paste, preview, publish and restore an illustrated draft', {
     await gate
     await route.continue()
   }, { times: 1 })
-  const body = page.locator('#markdown')
   try {
     await body.evaluate(async textarea => {
       const data = new DataTransfer()
@@ -44,9 +58,17 @@ test('paste, preview, publish and restore an illustrated draft', {
     await started
     await page.keyboard.insertText(' still writing')
     await page.locator('#preview').click()
+    // A drop on preview also uses image validation. Queue it behind the
+    // screenshot and let the server reject its misleading file type.
+    await drop(page.locator('#rendered'), 'bad.png', 'image/png')
+    assert.equal(await page.locator('#attachment-list [data-inline]').count(), 2)
+    await page.locator('#preview').click()
   } finally {
     release()
   }
+  await page.locator('#attachment-list [data-failed]').waitFor()
+  assert.match(await rows.last().locator('small').innerText(), /图片格式不支持/)
+  await rows.last().locator('[data-remove]').click()
   await page.waitForFunction(() => document.querySelector('#rendered img')?.naturalWidth === 1)
   const text = await body.inputValue()
   assert.match(text, /^!\[图片描述\]\(\/images\/[A-Z2-7]+\) still writing$/)

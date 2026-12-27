@@ -268,7 +268,7 @@ func (a *app) pendingFiles(ids []string) ([]attachment, error) {
 	return files, nil
 }
 
-func (a *app) updateAttachments(ctx context.Context, tx *sql.Tx, postID int64, add []attachment, remove, images []string) error {
+func (a *app) updateAttachments(ctx context.Context, tx *sql.Tx, postID int64, add []attachment, remove []string) error {
 	for _, id := range remove {
 		result, err := tx.ExecContext(ctx, `UPDATE attachments SET post_id = NULL, updated_at = 0
 			WHERE id = ? AND post_id = ?`, id, postID)
@@ -294,14 +294,34 @@ func (a *app) updateAttachments(ctx context.Context, tx *sql.Tx, postID int64, a
 			return &invalidUploadError{ID: file.ID}
 		}
 	}
-	// Publish only images owned by this article. A single bound list also
-	// handles posts with more references than SQLite's parameter limit.
+	return nil
+}
+
+func (a *app) updateInlineImages(ctx context.Context, tx *sql.Tx, item post, images []string, fromEditor bool) error {
+	// Use one bound list even for documents with many repeated references.
 	ids, err := json.Marshal(images)
 	if err != nil {
 		return err
 	}
+	if fromEditor && item.PublishAt != nil && len(images) > 0 {
+		// A restored version or text copied from another tab may refer to a
+		// deleted or unclaimed file. Never claim an upload from its URL alone.
+		// Drafts can still be saved while the author repairs the references.
+		var missing string
+		err := tx.QueryRowContext(ctx, `SELECT ref.value FROM json_each(?) ref WHERE NOT EXISTS (
+			SELECT 1 FROM attachments f JOIN posts p ON p.id = f.post_id
+			WHERE f.id = ref.value AND f.inline_image = 1 AND f.received = f.size AND p.trashed_at IS NULL
+			AND (p.id = ? OR (p.publish_at <= ? AND f.in_body = 1))
+		) LIMIT 1`, string(ids), item.ID, a.now().Unix()).Scan(&missing)
+		switch {
+		case err == nil:
+			return validationError("正文图片 /images/" + missing + " 不可用。请重新上传并替换图片链接，或删除引用后再保存。")
+		case !errors.Is(err, sql.ErrNoRows):
+			return err
+		}
+	}
 	_, err = tx.ExecContext(ctx, `UPDATE attachments SET in_body = id IN (SELECT value FROM json_each(?))
-		WHERE post_id = ? AND inline_image = 1`, string(ids), postID)
+		WHERE post_id = ? AND inline_image = 1`, string(ids), item.ID)
 	return err
 }
 

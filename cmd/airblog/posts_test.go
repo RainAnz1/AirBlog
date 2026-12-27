@@ -60,8 +60,55 @@ func TestEditorRoundTripOfAgentPost(t *testing.T) {
 	}
 	edit.Slug = ""
 	renamed, err := a.savePost(ctx, edit)
-	if err != nil || renamed.Slug != "article" || renamed.Revision != created.Revision+1 {
+	if err != nil || renamed.Slug != "article" || renamed.Revision != created.Revision+1 || renamed.Markdown != created.Markdown {
 		t.Fatalf("clearing the slug in the editor should regenerate it: %+v, %v", renamed, err)
+	}
+}
+
+func TestEditorPreservesMarkdownAcrossNonBodyChanges(t *testing.T) {
+	a, _ := testApp(t)
+	ctx := t.Context()
+	h := a.routes()
+	admin := loginTestAdmin(t, h)
+	image := beginInlineImage(t, h, admin, 6, http.StatusCreated)
+	putImageChunk(t, h, admin, image, 0, "GIF89a", http.StatusNoContent)
+	original := "Start\r\n\r\n![photo](/images/" + image + ")\r\n\r\nEnd\r"
+	item, err := a.savePost(ctx, postInput{Title: "Notes", Markdown: original})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The enhanced editor submits LF. A plain HTML form submits CRLF.
+	normalized := "Start\n\n![photo](/images/" + image + ")\n\nEnd\n"
+	form := url.Values{"id": {strconv.FormatInt(item.ID, 10)}, "title": {item.Title}, "slug": {item.Slug},
+		"markdown": {normalized}, "publication": {"keep"}, "add_file": {image}}
+	save := func() {
+		t.Helper()
+		form.Set("revision", strconv.FormatInt(item.Revision, 10))
+		send(t, h, formRequest("/admin/posts/save", form, admin), http.StatusSeeOther)
+		item, err = a.getPost(ctx, item.ID)
+		if err != nil || item.Title != form.Get("title") || item.Markdown != original {
+			t.Fatalf("unexpected form result: %+v, %v", item, err)
+		}
+	}
+	save()
+	form.Del("add_file")
+	form.Set("markdown", original+"\n") // The final lone CR also becomes CRLF.
+	form.Set("publication", "publish")
+	save()
+	send(t, h, httptest.NewRequest("GET", "/images/"+image, nil), http.StatusOK)
+	if _, history, err := a.postHistory(ctx, item.ID); err != nil || len(history) != 0 {
+		t.Fatalf("file or publication change added history: %+v, %v", history, err)
+	}
+	form.Set("publication", "keep")
+	form.Set("title", "Updated")
+	save()
+	// Unlike a textarea, an MCP caller can explicitly replace CRLF with LF.
+	changed, err := a.savePost(ctx, postInput{ID: item.ID, Revision: item.Revision, Title: item.Title, Markdown: normalized})
+	if err != nil || changed.Markdown != normalized || changed.Revision != item.Revision+1 {
+		t.Fatalf("explicit line ending edit was lost: %+v, %v", changed, err)
+	}
+	if old, err := a.postVersion(ctx, item.ID, item.Revision); err != nil || old.Markdown != original {
+		t.Fatalf("history lost the original body: %q, %v", old.Markdown, err)
 	}
 }
 

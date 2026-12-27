@@ -305,7 +305,7 @@
     if (response.status === 413) return showSaveError('请求过大。请检查正文大小和服务器上传限制。')
     if (response.status === 409 || response.status === 422) {
       const problem = await response.json()
-      if (problem.conflict) return showSaveError('文章已有新版本。请对照最新版本合并修改，再从新标签页保存。', 'conflict')
+      if (problem.conflict) return showSaveError(problem.error, 'conflict')
       // The server rolled back this request. Never retry a changed snapshot.
       if (problem.wentLive && body.has('check_scheduled')) {
         const message = body.get('publication') === 'schedule'

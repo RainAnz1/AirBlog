@@ -200,6 +200,7 @@
 <script src="{{asset "/assets/attachments.js"}}" defer></script>
 <form id="editor" action="/admin/posts/save{{.ListQuery}}" method="post">
   <input type="hidden" name="id" value="{{.Form.ID}}"><input type="hidden" name="revision" value="{{.Form.Revision}}">
+  {{if .SourceRevision}}<input type="hidden" name="source_revision" value="{{.SourceRevision}}">{{end}}
   {{if eq .Post.Status "scheduled"}}<input type="hidden" name="check_scheduled" value="1">{{end}}
   <header class="editor-bar">
     <a class="back-link" href="/admin/{{.ListQuery}}">{{template "icon" "ArrowLeft"}}文章管理</a>
@@ -264,7 +265,8 @@
         <section id="attachments" aria-label="图片和附件" data-limit="{{attachmentLimit}}" data-image-limit="{{imageLimit}}">
           <input type="file" id="image-picker" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
           <input type="file" id="attachment-picker" multiple hidden>
-          <p class="hint js-only">可在正文粘贴或拖入 PNG、JPEG、GIF、WebP 图片，单张上限 10 MB。添加为附件的文件在文末下载，单个上限 500 MB。</p>
+          <p class="hint js-only">图片可粘贴到正文，或拖到正文、预览区。支持 PNG、JPEG、GIF、WebP，每张最多 10 MiB。</p>
+          <p id="attachment-drop" class="hint js-only">拖到这里的文件会作为附件在文末提供下载，单个上限 500 MB。</p>
           <p id="attachment-alert" role="alert" hidden></p>
           <ul class="file-list" id="attachment-list">
             {{range .Attachments}}

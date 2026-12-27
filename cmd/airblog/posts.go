@@ -108,8 +108,7 @@ func editorText(body string) string {
 }
 
 func (input postInput) matches(current post) bool {
-	return input.Title == current.Title && input.Slug == current.Slug &&
-		(input.Markdown == current.Markdown || (input.fromEditor && editorText(current.Markdown) == input.Markdown))
+	return input.Title == current.Title && input.Slug == current.Slug && input.Markdown == current.Markdown
 }
 
 func preparePost(input postInput) (postInput, error) {
@@ -294,6 +293,24 @@ func (a *app) savePostWithFiles(ctx context.Context, input postInput, add, remov
 	if err != nil {
 		return post{}, err
 	}
+	contentOnly := input.Publication == "keep" && len(add) == 0 && len(remove) == 0
+	if input.ID > 0 && input.fromEditor {
+		// Resolve textarea line endings before parsing image references. The
+		// UPDATE below still checks this revision if another save intervenes.
+		current, err := a.getPost(ctx, input.ID)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && current.Revision != input.Revision) {
+			return post{}, errPostChanged
+		}
+		if err != nil {
+			return post{}, err
+		}
+		if editorText(current.Markdown) == input.Markdown {
+			input.Markdown = current.Markdown
+		}
+		if contentOnly && input.matches(current) {
+			return current, nil
+		}
+	}
 	// Parse once at save time, outside the transaction, instead of reparsing
 	// the entire article for each visitor's individual image requests.
 	images := inlineImages(input.Markdown)
@@ -311,10 +328,10 @@ func (a *app) savePostWithFiles(ctx context.Context, input postInput, add, remov
 		return post{}, err
 	}
 	var scheduledUntil *time.Time
-	contentOnly := input.Publication == "keep" && len(add) == 0 && len(remove) == 0
-	if input.ID > 0 && (contentOnly || input.draftOnly || input.checkScheduled || input.Slug == "") {
+	compareContent := contentOnly && !input.fromEditor
+	if input.ID > 0 && (compareContent || input.draftOnly || input.checkScheduled || input.Slug == "") {
 		columns := savedColumns
-		if contentOnly {
+		if compareContent {
 			columns = postColumns
 		}
 		current, err := scanPost(tx.QueryRowContext(ctx, "SELECT "+columns+" FROM posts WHERE id = ? AND revision = ? AND trashed_at IS NULL",
@@ -331,7 +348,7 @@ func (a *app) savePostWithFiles(ctx context.Context, input postInput, add, remov
 		if input.Slug == "" {
 			input.Slug = current.Slug
 		}
-		if contentOnly && input.matches(current) {
+		if compareContent && input.matches(current) {
 			return current, nil
 		}
 		if input.checkScheduled {
@@ -373,7 +390,10 @@ func (a *app) savePostWithFiles(ctx context.Context, input postInput, add, remov
 	case err != nil:
 		return post{}, fmt.Errorf("save post: %w", err)
 	}
-	if err := a.updateAttachments(ctx, tx, item.ID, files, remove, images); err != nil {
+	if err := a.updateAttachments(ctx, tx, item.ID, files, remove); err != nil {
+		return post{}, err
+	}
+	if err := a.updateInlineImages(ctx, tx, item, images, input.fromEditor); err != nil {
 		return post{}, err
 	}
 	if scheduledUntil != nil && !scheduledUntil.After(a.now()) {

@@ -26,6 +26,12 @@
     content.dispatchEvent(new Event('input', { bubbles: true }))
   }
 
+  function refreshImagePreview(row) {
+    if (content.hidden && row.hasAttribute('data-inline') && !list.querySelector('[data-inline][data-incomplete]')) {
+      document.getElementById('preview').click()
+    }
+  }
+
   // An upload may finish after the author has edited the description, moved
   // the image or deleted it. Only replace surviving references, never a caret.
   function replaceReferences(before, after) {
@@ -150,9 +156,7 @@
       progress.hidden = true
       status.textContent = label + ' · 已上传，待保存'
       delete row.dataset.incomplete
-      if (inline && content.hidden && !list.querySelector('[data-inline][data-incomplete]')) {
-        document.getElementById('preview').click()
-      }
+      refreshImagePreview(row)
       // Keep the File until the post claims it, even if the upload expires first.
       delete state.controller
       if (!list.querySelector('[data-incomplete]')) alertUser('')
@@ -203,8 +207,8 @@
 
   function addFiles(files, mode = 'attachment') {
     if (!files.length) return
+    const inline = mode === 'image'
     for (const file of files) {
-      const inline = mode === 'image' || (mode === 'body' && isImage(file))
       const row = document.getElementById('attachment-row').content.firstElementChild.cloneNode(true)
       row.querySelector('.file-name').textContent = file.name
       row.querySelector('progress').setAttribute('aria-label', file.name + ' 上传进度')
@@ -212,7 +216,7 @@
       if (!file.size || file.size > (inline ? imageLimit : limit) || (inline && !isImage(file))) {
         row.dataset.failed = ''
         row.querySelector('small').textContent = !file.size ? '不能上传空文件'
-          : inline ? '请使用 10 MB 以内的 PNG、JPEG、GIF 或 WebP 图片' : '文件超过 500 MB，请移除后重新选择'
+          : inline ? '正文只支持 10 MiB 以内的 PNG、JPEG、GIF 或 WebP。其他文件请用「添加附件」。' : '文件超过 500 MB，请移除后重新选择'
         row.querySelector('[data-remove]').textContent = '移除'
         continue
       }
@@ -247,26 +251,36 @@
     addFiles(picker.files)
     picker.value = ''
   })
-  // Block the browser from opening dropped files anywhere on the writing page.
-  // Text drags still use the browser's native editing behavior.
-  function acceptsFiles(target) {
-    return editor.contains(target) && !fields.inert
+  // The drop target, never a failed image type check, selects public downloads.
+  // Reject drops outside the marked areas without opening the file in the tab.
+  function dropTarget(target) {
+    if (fields.inert || !editor.contains(target)) return null
+    return target.closest?.('#markdown, #rendered, #add-image, #add-attachment, #attachment-drop')
+  }
+  let highlighted
+  function highlight(target) {
+    if (highlighted === target) return
+    highlighted?.classList.remove('dragging-files')
+    highlighted = target
+    highlighted?.classList.add('dragging-files')
   }
   window.addEventListener('dragover', event => {
     if (!event.dataTransfer.types.includes('Files')) return
     event.preventDefault()
-    const active = acceptsFiles(event.target)
-    editor.classList.toggle('dragging-files', active)
-    if (!active) event.dataTransfer.dropEffect = 'none'
+    highlight(dropTarget(event.target))
+    if (!highlighted) event.dataTransfer.dropEffect = 'none'
   })
   editor.addEventListener('dragleave', event => {
-    if (!editor.contains(event.relatedTarget)) editor.classList.remove('dragging-files')
+    if (!highlighted?.contains(event.relatedTarget)) highlight(null)
   })
   window.addEventListener('drop', event => {
-    editor.classList.remove('dragging-files')
+    highlight(null)
     if (!event.dataTransfer.files.length && !event.dataTransfer.types.includes('Files')) return
     event.preventDefault()
-    if (acceptsFiles(event.target)) addFiles(event.dataTransfer.files, event.target === content ? 'body' : 'attachment')
+    const target = dropTarget(event.target)
+    if (!target) return
+    const download = target.matches('#add-attachment, #attachment-drop')
+    addFiles(event.dataTransfer.files, download ? 'attachment' : 'image')
   })
 
   list.addEventListener('click', event => {
@@ -279,13 +293,15 @@
     const state = uploads.get(row)
     if (row.hasAttribute('data-inline') && !row.hasAttribute('data-removed')) {
       const reference = state?.reference || '/images/' + row.dataset.id
-      if (reference.startsWith('airblog-upload:')) {
-        replaceReferences('![图片描述](' + reference + ')', '')
-        replaceReferences(reference, '')
-      } else if (content.value.includes(reference)) {
-        alertUser('正文仍在使用这张图片。请先删除对应的图片链接，再移除文件。')
+      const pending = reference.startsWith('airblog-upload:')
+      const placeholder = '![图片描述](' + reference + ')'
+      // Only the untouched placeholder is disposable. Preserve edited alt text.
+      const remaining = pending ? content.value.replaceAll(placeholder, '') : content.value
+      if (remaining.includes(reference)) {
+        alertUser('正文仍在使用这张图片。请先在编辑区删除或替换对应的图片链接，再移除文件。')
         return
       }
+      if (pending) replaceReferences(placeholder, '')
     }
     if (remove) {
       remove.disabled = !remove.disabled
@@ -296,6 +312,7 @@
       cancelUpload(row.dataset.id)
       row.remove()
     }
+    refreshImagePreview(row)
     if (!list.querySelector('[data-incomplete]')) alertUser('')
     form.dispatchEvent(new Event('input', { bubbles: true }))
   })

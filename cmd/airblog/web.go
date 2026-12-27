@@ -505,6 +505,10 @@ func (a *app) editorProblem(r *http.Request, id int64, cause error) (saveProblem
 			trashSlug = slug
 		default:
 			problem.Conflict = true
+			problem.Message = "文章已有新版本。请对照最新版本合并修改，再从新标签页保存。"
+		}
+		if len(r.PostForm["add_file"]) > 0 {
+			problem.Message += "复制正文不会带上待保存的文件。请先点击下方文件名下载原件，合并时重新上传并替换图片链接。"
 		}
 	case errors.As(cause, &reserved):
 		trashSlug = string(reserved)
@@ -569,11 +573,17 @@ func (a *app) submitPost(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(problem)
 			return
 		}
+		var sourceRevision int64
 		if id > 0 {
 			item, _ = a.getPost(r.Context(), id)
+			// Preserve the recovery warning across plain HTML validation errors.
+			// Only the actual post revision above controls the write.
+			if source, ok := positiveID(form.Get("source_revision")); ok && source < revision && item.ID == id {
+				sourceRevision = source
+			}
 		}
 		a.renderEditor(w, r, code, view{Title: "保存文章", Section: "posts", Error: problem.Message, ListQuery: querySuffix(filters),
-			Post: item, Form: input, Schedule: schedule, Zone: a.zone.String()})
+			Post: item, Form: input, SourceRevision: sourceRevision, Schedule: schedule, Zone: a.zone.String()})
 		return
 	}
 	filters.Set("saved", "1")

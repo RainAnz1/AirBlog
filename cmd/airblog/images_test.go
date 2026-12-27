@@ -174,3 +174,66 @@ func TestInlineImagePublication(t *testing.T) {
 	get(preview, admin, 404)
 	get("/admin/attachments/"+id, admin, 404)
 }
+
+func TestEditorRequiresAvailableImagesBeforePublication(t *testing.T) {
+	a, _ := testApp(t)
+	ctx := t.Context()
+	h := a.routes()
+	admin := loginTestAdmin(t, h)
+	image := beginInlineImage(t, h, admin, 6, http.StatusCreated)
+	putImageChunk(t, h, admin, image, 0, "GIF89a", http.StatusNoContent)
+	path := "/images/" + image
+	original, err := a.savePost(ctx, postInput{Title: "Article", Markdown: "Live", Publication: "publish"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{"id": {"1"}, "revision": {"1"}, "title": {original.Title}, "slug": {original.Slug},
+		"publication": {"keep"}, "markdown": {"![draft](" + path + ")"}}
+	save := func(status int) string {
+		t.Helper()
+		return send(t, h, formRequest("/admin/posts/save", form, admin), status).Body.String()
+	}
+	// Pasting text into another tab must neither claim a pending file nor publish a broken reference.
+	if page := save(422); !strings.Contains(page, path+" 不可用") {
+		t.Fatal("missing guidance for a copied image URL")
+	}
+	if live, history, err := a.postHistory(ctx, original.ID); err != nil || live.Revision != 1 || len(history) != 0 {
+		t.Fatalf("failed publication changed revision or history: %+v, %v", live, err)
+	}
+	send(t, h, httptest.NewRequest("GET", path, nil), 404)
+	form.Set("publication", "draft")
+	save(303)
+	form.Set("publication", "publish")
+	form.Set("revision", "2")
+	save(422)
+	form.Set("add_file", image)
+	save(303)
+	send(t, h, httptest.NewRequest("GET", path, nil), 200)
+	// Removing the linked file must roll back until the reference is removed too.
+	form.Set("revision", "3")
+	form.Del("add_file")
+	form.Set("remove_file", image)
+	save(422)
+	send(t, h, httptest.NewRequest("GET", path, nil), 200)
+	form.Set("markdown", "No image")
+	save(303)
+	send(t, h, httptest.NewRequest("GET", path, nil), 404)
+	form.Del("remove_file")
+	form.Set("revision", "4")
+	form.Set("source_revision", "3")
+	form.Set("publication", "keep")
+	form.Set("markdown", "![draft]("+path+")")
+	if page := save(422); !strings.Contains(page, "已载入版本 3") || !strings.Contains(page, `name="source_revision" value="3"`) {
+		t.Fatal("a failed plain HTML save lost the history warning")
+	}
+	// The stale editor must point out that file bytes are not part of a text merge.
+	file := beginUpload(t, h, admin, "notes.txt", 1, http.StatusCreated)
+	if err := a.storeChunk(ctx, file, 0, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	form.Set("revision", "3")
+	form.Set("add_file", file)
+	if page := save(409); !strings.Contains(page, "下载原件") || !strings.Contains(page, "/admin/attachments/"+file) {
+		t.Fatal("conflict did not preserve the pending file for download")
+	}
+}

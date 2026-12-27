@@ -169,7 +169,9 @@ input:not([type=file], #title):focus-visible, select:focus-visible { border-colo
 .editor-footer .button { padding-inline: .85rem; }
 .editor-footer > span { text-align: right; }
 #save-pending { display: block; color: var(--accent); }
-.editor.dragging-files { outline: 2px dashed var(--accent); outline-offset: -3px; }
+#editor .dragging-files { outline: 2px dashed var(--accent); outline-offset: -3px; }
+#attachment-drop { margin-top: .5rem; padding: .65rem; border: 1px dashed var(--border); border-radius: .65rem; text-align: center; }
+#attachment-drop.dragging-files { background: var(--accent-soft); }
 #attachments { padding: 0 var(--gutter) 1.25rem; }
 #attachments .hint { font-size: .82rem; }
 #attachment-alert { margin-top: .5rem; color: var(--error); font-size: .88rem; }
