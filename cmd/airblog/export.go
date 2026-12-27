@@ -29,7 +29,7 @@ func (a *app) exportPosts(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	if err := a.writePostsZIP(ctx, downloadWriter{w}, upperID, now); err != nil {
+	if err := a.writePostsZIP(ctx, downloadWriter{w}, upperID); err != nil {
 		if ctx.Err() == nil {
 			slog.Error("AirBlog post export", "error", err)
 		}
@@ -38,13 +38,14 @@ func (a *app) exportPosts(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (a *app) writePostsZIP(ctx context.Context, out io.Writer, upperID int64, now time.Time) error {
+func (a *app) writePostsZIP(ctx context.Context, out io.Writer, upperID int64) error {
 	archive := zip.NewWriter(out)
 	// Release the single SQLite connection before compression or network I/O.
 	// New posts must not extend a download that's already in progress.
 	for after := int64(0); after < upperID; {
+		// A scheduled post can go live while earlier entries are downloading.
 		item, err := scanPost(a.db.QueryRowContext(ctx, "SELECT "+postColumns+
-			" FROM posts WHERE id > ? AND id <= ? AND trashed_at IS NULL ORDER BY id LIMIT 1", after, upperID), now)
+			" FROM posts WHERE id > ? AND id <= ? AND trashed_at IS NULL ORDER BY id LIMIT 1", after, upperID), a.now())
 		if errors.Is(err, sql.ErrNoRows) {
 			break
 		}

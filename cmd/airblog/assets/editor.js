@@ -335,7 +335,15 @@
     if (event.defaultPrevented) return
     event.preventDefault()
     if (saving) return
-    const action = event.submitter?.value || 'keep'
+    // On a public post, "keep" immediately publishes the submitted edits.
+    // Only send an action that came from an explicit publication control.
+    const button = event.submitter
+    if (!button || button.form !== form || button.name !== 'publication' ||
+        !['keep', 'draft', 'publish', 'schedule'].includes(button.value)) {
+      showSaveError('无法识别保存操作，修改未提交。请使用对应的保存或发布按钮，或下载当前文稿。')
+      return
+    }
+    const action = button.value
     if (action === 'schedule' && !schedule.value) {
       schedule.setCustomValidity('请选择发布时间')
       schedule.reportValidity()

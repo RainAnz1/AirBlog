@@ -89,7 +89,7 @@ func TestTrashLifecycleAfterV2Upgrade(t *testing.T) {
 	if _, err := a.savePost(ctx, input); !errors.Is(err, errSlugTaken) {
 		t.Fatalf("lost the reserved URL before purge: %v", err)
 	}
-	create := url.Values{"id": {"0"}, "revision": {"0"}, "title": {"New"}, "slug": {item.Slug}}
+	create := url.Values{"id": {"0"}, "revision": {"0"}, "title": {"New"}, "slug": {item.Slug}, "publication": {"keep"}}
 	r := formRequest("/admin/posts/save", create, admin)
 	r.Header.Set("Accept", "application/json")
 	var problem struct{ TrashURL string }
@@ -101,7 +101,7 @@ func TestTrashLifecycleAfterV2Upgrade(t *testing.T) {
 	saveFromOldTab := func() saveProblem {
 		t.Helper()
 		form := url.Values{"id": {strconv.FormatInt(item.ID, 10)}, "revision": {strconv.FormatInt(item.Revision, 10)},
-			"title": {"Edited in another tab"}, "slug": {item.Slug}, "markdown": {"Unsaved"}}
+			"title": {"Edited in another tab"}, "slug": {item.Slug}, "markdown": {"Unsaved"}, "publication": {"keep"}}
 		r := formRequest("/admin/posts/save", form, admin)
 		r.Header.Set("Accept", "application/json")
 		var issue saveProblem
@@ -149,6 +149,51 @@ func TestTrashLifecycleAfterV2Upgrade(t *testing.T) {
 		t.Fatalf("a reused slug must not redirect the old editor to a different post: %+v", issue)
 	}
 	get(public, nil, 404)
+}
+
+func TestTrashNoticesDoNotReplay(t *testing.T) {
+	a, _ := testApp(t)
+	h := a.routes()
+	admin := loginTestAdmin(t, h)
+	post, err := a.savePost(t.Context(), postInput{Title: "Notes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(target string, receipt *http.Cookie) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, target, nil)
+		r.AddCookie(admin)
+		if receipt != nil {
+			r.AddCookie(receipt)
+		}
+		return send(t, h, r, http.StatusOK)
+	}
+	for _, tc := range []struct{ action, notice string }{
+		{"trash", "文章已移入回收站"}, {"restore", "文章已恢复为草稿"},
+		{"trash", "文章已移入回收站"}, {"purge", "文章已永久删除"},
+	} {
+		form := url.Values{"revision": {strconv.FormatInt(post.Revision, 10)}, "confirm_slug": {post.Slug}}
+		path := "/admin/posts/" + strconv.FormatInt(post.ID, 10) + "/" + tc.action + "?q=notes"
+		response := send(t, h, formRequest(path, form, admin), http.StatusSeeOther)
+		target := response.Header().Get("Location")
+		cookies := response.Result().Cookies()
+		if !strings.Contains(target, "q=notes") || len(cookies) != 1 {
+			t.Fatalf("missing receipt or filter after %s", tc.action)
+		}
+		page := read(target, cookies[0])
+		cleared := page.Result().Cookies()
+		if !strings.Contains(page.Body.String(), tc.notice) || len(cleared) != 1 ||
+			cleared[0].Name != cookies[0].Name || cleared[0].Path != cookies[0].Path || cleared[0].MaxAge >= 0 {
+			t.Fatalf("expected a single-use notice after %s", tc.action)
+		}
+		if strings.Contains(read(target, nil).Body.String(), tc.notice) {
+			t.Fatalf("replayed %s on reload", tc.action)
+		}
+		post.Revision++
+	}
+	if strings.Contains(read("/admin/?done=purge", nil).Body.String(), "文章已永久删除") {
+		t.Fatal("a stale URL cannot confirm deletion")
+	}
 }
 
 func TestMCPRejectsTrashedPost(t *testing.T) {

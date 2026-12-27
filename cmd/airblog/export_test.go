@@ -104,12 +104,46 @@ func TestPostExportRoundTrip(t *testing.T) {
 	}
 }
 
+func TestPostExportUsesStatusWhenEachPostIsRead(t *testing.T) {
+	a, clock := testApp(t)
+	ctx := t.Context()
+	schedule := a.now().Add(2 * time.Second).Format(time.RFC3339)
+	var upperID int64
+	for _, title := range []string{"First", "Second"} {
+		item, err := a.savePost(ctx, postInput{Title: title, Publication: "schedule", Schedule: schedule})
+		if err != nil {
+			t.Fatal(err)
+		}
+		upperID = item.ID
+	}
+	if _, err := a.savePost(ctx, postInput{Title: "After the cutoff"}); err != nil {
+		t.Fatal(err)
+	}
+	// The first row is read a second before publication, the second exactly at it.
+	a.now = func() time.Time { return time.Unix(clock.Add(1), 0).UTC() }
+	var out bytes.Buffer
+	if err := a.writePostsZIP(ctx, &out, upperID); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(out.Bytes()), int64(out.Len()))
+	if err != nil || len(archive.File) != 2 {
+		t.Fatalf("expected exactly the two posts within the ID cutoff: %v", err)
+	}
+	for i, want := range []string{"scheduled", "published"} {
+		name := archive.File[i].Name
+		data, err := fs.ReadFile(archive, name)
+		if err != nil || !strings.Contains(string(data), "\nstatus: "+want+"\n") {
+			t.Fatalf("%s: expected %s, got %q, %v", name, want, data, err)
+		}
+	}
+}
+
 func TestCancelledPostExportIsNotACompleteZIP(t *testing.T) {
 	a, _ := testApp(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	var out bytes.Buffer
-	if err := a.writePostsZIP(ctx, &out, 1, a.now()); !errors.Is(err, context.Canceled) {
+	if err := a.writePostsZIP(ctx, &out, 1); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation, got %v", err)
 	}
 	if _, err := zip.NewReader(bytes.NewReader(out.Bytes()), int64(out.Len())); err == nil {

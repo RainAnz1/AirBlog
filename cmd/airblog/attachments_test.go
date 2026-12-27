@@ -262,7 +262,7 @@ func TestExpiredUploadRecovery(t *testing.T) {
 	damageUploads(t, a, missing, truncated)
 	form := url.Values{
 		"id": {strconv.FormatInt(item.ID, 10)}, "revision": {strconv.FormatInt(item.Revision, 10)},
-		"title": {"Updated"}, "remove_file": {original},
+		"title": {"Updated"}, "remove_file": {original}, "publication": {"keep"},
 	}
 	for _, invalid := range []string{expired, missing, truncated} {
 		form["add_file"] = []string{fresh, invalid}

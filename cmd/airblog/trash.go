@@ -2,12 +2,35 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 )
+
+// Pair a short-lived receipt with its own redirect. Reloading a bookmarked
+// URL cannot recreate a success notice, even with JavaScript disabled.
+func (a *app) setTrashReceipt(w http.ResponseWriter, token, action string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name: "airblog_notice_" + token, Value: action, Path: "/admin/", MaxAge: maxAge,
+		HttpOnly: true, Secure: a.config.secureCookies, SameSite: http.SameSiteStrictMode,
+	})
+}
+
+func (a *app) takeTrashReceipt(w http.ResponseWriter, r *http.Request) string {
+	token := r.URL.Query().Get("notice")
+	if r.Method != http.MethodGet || token == "" {
+		return ""
+	}
+	receipt, err := r.Cookie("airblog_notice_" + token)
+	if err != nil {
+		return ""
+	}
+	a.setTrashReceipt(w, token, "", -1)
+	return receipt.Value
+}
 
 // Every transition requires the revision shown in the library. Restoring an
 // article never revives an old publication date or a cancelled schedule.
@@ -93,11 +116,12 @@ func (a *app) manageTrash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	params := a.listingParams(r, false)
+	token := rand.Text()
+	a.setTrashReceipt(w, token, action, 60)
+	params.Set("notice", token)
 	if action == "restore" {
-		params.Set("restored", "1")
 		http.Redirect(w, r, "/admin/posts/"+strconv.FormatInt(id, 10)+querySuffix(params), http.StatusSeeOther)
 		return
 	}
-	params.Set("done", action)
 	http.Redirect(w, r, "/admin/"+querySuffix(params), http.StatusSeeOther)
 }

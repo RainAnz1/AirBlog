@@ -358,7 +358,7 @@ func (a *app) readPost(w http.ResponseWriter, r *http.Request) {
 
 func (a *app) adminPosts(w http.ResponseWriter, r *http.Request) {
 	data := view{Title: "文章", Section: "posts"}
-	switch r.URL.Query().Get("done") {
+	switch a.takeTrashReceipt(w, r) {
 	case "trash":
 		data.Notice = "文章已移入回收站，可以恢复为草稿。"
 	case "purge":
@@ -404,7 +404,7 @@ func (a *app) editPost(w http.ResponseWriter, r *http.Request) {
 			data.Notice = "旧版标题已整理为单行，请核对。保存后才会更新原文。"
 		} else if r.URL.Query().Get("saved") == "1" {
 			data.Notice = "文章已保存。"
-		} else if r.URL.Query().Get("restored") == "1" && item.Status == "draft" {
+		} else if a.takeTrashReceipt(w, r) == "restore" && item.Status == "draft" {
 			data.Notice = "文章已恢复为草稿。请检查内容和附件后再发布。"
 		}
 	}
@@ -484,12 +484,19 @@ func (a *app) submitPost(w http.ResponseWriter, r *http.Request) {
 		Markdown: editorText(form.Get("markdown")), Publication: form.Get("publication"),
 	}
 	input.checkScheduled = form.Get("check_scheduled") == "1" &&
-		(input.Publication == "keep" || input.Publication == "" || input.Publication == "schedule")
+		(input.Publication == "keep" || input.Publication == "schedule")
 	schedule := form.Get("schedule")
 	if ts, err := time.ParseInLocation("2006-01-02T15:04", schedule, a.zone); err == nil && ts.Format("2006-01-02T15:04") == schedule {
 		input.Schedule = ts.Format(time.RFC3339)
 	}
-	item, err := a.savePostWithFiles(r.Context(), input, form["add_file"], form["remove_file"])
+	// MCP allows an omitted action. The web form must identify one button.
+	var item post
+	var err error
+	if len(form["publication"]) != 1 || input.Publication == "" {
+		err = validationError("无法识别保存操作，修改未提交。请使用对应的保存或发布按钮。")
+	} else {
+		item, err = a.savePostWithFiles(r.Context(), input, form["add_file"], form["remove_file"])
+	}
 	filters := a.listingParams(r, false)
 	// Only the enhanced editor opts in. Keep the plain HTML form usable without JS.
 	jsonReply := r.Header.Get("Accept") == "application/json"

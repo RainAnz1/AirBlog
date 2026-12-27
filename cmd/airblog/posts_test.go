@@ -87,6 +87,36 @@ func TestPublicationOnlyPreservesOlderContent(t *testing.T) {
 	}
 }
 
+func TestWebSaveRequiresExplicitPublicationAction(t *testing.T) {
+	a, _ := testApp(t)
+	h := a.routes()
+	admin := loginTestAdmin(t, h)
+	item, err := a.savePost(t.Context(), postInput{Title: "Live", Markdown: "Public", Publication: "publish"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{
+		"id": {strconv.FormatInt(item.ID, 10)}, "revision": {strconv.FormatInt(item.Revision, 10)},
+		"title": {item.Title}, "slug": {item.Slug}, "markdown": {"Unfinished edits"},
+	}
+	for _, actions := range [][]string{nil, {""}, {"keep", "draft"}, {"unexpected"}} {
+		form["publication"] = actions
+		r := formRequest("/admin/posts/save", form, admin)
+		r.Header.Set("Accept", "application/json")
+		send(t, h, r, http.StatusUnprocessableEntity)
+	}
+	current, err := a.publicPost(t.Context(), item.Slug)
+	if err != nil || current.Markdown != item.Markdown || current.Revision != item.Revision {
+		t.Fatalf("ambiguous save changed the public post: %+v, %v", current, err)
+	}
+	form.Set("publication", "draft")
+	send(t, h, formRequest("/admin/posts/save", form, admin), http.StatusSeeOther)
+	current, err = a.getPost(t.Context(), item.ID)
+	if err != nil || current.Status != "draft" || current.Markdown != form.Get("markdown") {
+		t.Fatalf("explicit draft action was not honored: %+v, %v", current, err)
+	}
+}
+
 func TestScheduledEditorAtPublicationTime(t *testing.T) {
 	for _, action := range []string{"keep", "schedule"} {
 		t.Run(action, func(t *testing.T) {

@@ -271,7 +271,7 @@ func TestAdminPostNavigation(t *testing.T) {
 		t.Fatal("article URL did not resolve to a single editable post")
 	}
 	const filters = "?page=3&q=guide&status=published"
-	form := url.Values{"id": {"1"}, "revision": {"1"}, "title": {"Updated"}, "slug": {"my-guide"}}
+	form := url.Values{"id": {"1"}, "revision": {"1"}, "title": {"Updated"}, "slug": {"my-guide"}, "publication": {"keep"}}
 	saved := send(t, h, formRequest("/admin/posts/save"+filters+"&next=https://other.example", form, admin), http.StatusSeeOther)
 	target := saved.Header().Get("Location")
 	if target != "/admin/posts/1?page=3&q=guide&saved=1&status=published" {

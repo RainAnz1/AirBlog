@@ -1,4 +1,14 @@
 (() => {
+  // Keep the user's filters, but never replay a trash receipt from history.
+  const url = new URL(location.href)
+  if (url.searchParams.has('notice')) {
+    url.searchParams.delete('notice')
+    history.replaceState(history.state, '', url)
+    window.addEventListener('pageshow', event => {
+      if (event.persisted) document.querySelector('.feedback[role=status]')?.remove()
+    })
+  }
+
   // Closing a permanent-delete prompt also discards the typed confirmation.
   for (const prompt of document.querySelectorAll('.purge')) {
     prompt.addEventListener('toggle', event => {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -213,16 +214,29 @@ func run() error {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return serve(ctx, cfg)
+}
+
+func serve(ctx context.Context, cfg config) error {
+	// Keep the port reserved across migration. A failed bind must leave the
+	// database usable by the previous version that may still be running.
+	var lc net.ListenConfig
+	listener, err := lc.Listen(ctx, "tcp", cfg.addr)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
 	app, err := openApp(ctx, cfg)
 	if err != nil {
-		stop()
 		return err
 	}
 	// Start serving without waiting for old attachment files to be removed.
 	// Keep one cleanup worker and stop it before closing SQLite.
+	cleanupCtx, stopCleanup := context.WithCancel(ctx)
 	var cleanup sync.WaitGroup
 	defer func() {
-		stop()
+		stopCleanup()
 		cleanup.Wait()
 		app.db.Close()
 	}()
@@ -230,9 +244,9 @@ func run() error {
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()
 		for {
-			app.cleanRecords(ctx)
+			app.cleanRecords(cleanupCtx)
 			select {
-			case <-ctx.Done():
+			case <-cleanupCtx.Done():
 				return
 			case <-ticker.C:
 			}
@@ -243,16 +257,19 @@ func run() error {
 		ReadTimeout: 20 * time.Second, WriteTimeout: 30 * time.Second,
 		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,
 	}
+	defer server.Close() // Close remaining connections on a serve error or shutdown timeout.
 	serveError := make(chan error, 1)
-	go func() { serveError <- server.ListenAndServe() }()
-	slog.Info("AirBlog", "address", cfg.addr, "admin", "/admin/")
+	go func() { serveError <- server.Serve(listener) }()
+	slog.Info("AirBlog", "address", listener.Addr().String(), "admin", "/admin/")
 	select {
 	case err := <-serveError:
 		return err
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return server.Shutdown(shutdown)
+		err := server.Shutdown(shutdown)
+		<-serveError
+		return err
 	}
 }
 
