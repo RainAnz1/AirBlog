@@ -21,12 +21,13 @@
 
 ## 核心特性
 
-- **单二进制部署，零外部依赖** — 纯 Go SQLite（`CGO_ENABLED=0`），模板、样式、原生 JS 与内置插画全部打包进二进制文件，部署只需一个可执行文件和一个数据库文件。
-- **Liquid Glass 阅读体验** — 首页精选最新文章、列表/网格视图切换、时间归档、标题搜索、深浅色主题切换；支持 WebGL2 玻璃折射效果，并在不支持的浏览器中自动降级为 CSS 磨砂背景。
-- **Markdown 写作与导入** — 内置格式化工具栏、服务端实时预览、`Ctrl/Cmd+S` 快捷保存、乐观锁版本防冲突，支持导入 `.md` / `.markdown` 文件并自动解析 YAML Frontmatter。
+- **单二进制部署** — 使用纯 Go SQLite（`CGO_ENABLED=0`），模板、样式、原生 JS 与内置插画随程序打包。迁移时一并保留数据库、附件目录及已启用的验证配置。
+- **站点个性化与订阅** — 自定义站名、首页简介和公开网址，提供 RSS 订阅、规范链接和 XML 站点地图。
+- **Liquid Glass 阅读体验** — 支持列表和网格视图、归档、标题搜索与深浅色主题。长文有折叠目录，代码块可一键复制，文末可继续阅读相邻文章。浏览器不支持 WebGL2 时使用 CSS 磨砂背景。
+- **Markdown 写作与迁移** — 导入带 YAML 元数据的 Markdown，预览后按 `Ctrl/Cmd+S` 保存。可下载当前文稿或[导出全部文稿](docs/initial-framework.md#文稿导出与回收站)，误删的文章可从回收站恢复为草稿。
 - **灵活的发布工作流** — 支持草稿、立即发布与定时发布；发布时间按 UTC 存储、按配置时区展示，无需额外任务队列。
 - **分片文章附件** — 支持最大 500 MB 的单文件附件，采用 1 MiB 分片上传并支持断点重试、HTTP Range 断点下载、与文章发布状态联动的访问控制，以及孤儿附件自动清理。
-- **内置访问统计** — 后台可查看近 30 天浏览量、独立访客 IP、热门页面与最近 100 条访问明细，支持按 IP 或路径筛选（仅管理员可见）。
+- **内置访问统计** — 按 IP 和页面路径筛选近 30 天的浏览量、独立访客 IP 和热门页面。汇总覆盖全部匹配记录，仅管理员可查看最近 100 条明细。
 - **原生 MCP 接口** — 可在后台为不同 AI Agent 签发独立的只读或编辑 Bearer 令牌，通过 Streamable HTTP 连接 `/mcp`，实现文章查询、统计读取、草稿写入、Markdown 导入与定时发布。
 - **默认安全** — Goldmark 渲染禁用原始 HTML 与危险链接，内置跨站请求保护、严格 CSP、登录限流、可信代理 CIDR 校验，并支持启动时加载的 Cloudflare Turnstile 验证。
 
@@ -58,6 +59,8 @@ go run ./cmd/airblog
 
 默认情况下，SQLite 数据库保存在 `data/airblog.sqlite3`，文章附件保存在 `data/airblog.sqlite3.attachments/`。
 
+**从旧版升级前请先备份。** 本版首次启动时会把数据库升级到 v3，旧版程序无法直接读取 v3。请在停服后一起备份 SQLite 数据库、附件目录和已启用的验证配置。文稿 ZIP 只包含文章文本和元数据。
+
 ### 构建单文件二进制
 
 ```sh
@@ -76,10 +79,15 @@ AirBlog 通过环境变量进行配置：
 | `AIRBLOG_ADDR` | `127.0.0.1:8080` | HTTP 监听地址 |
 | `AIRBLOG_DB` | `data/airblog.sqlite3` | SQLite 数据库文件路径 |
 | `AIRBLOG_TIMEZONE` | `Asia/Shanghai` | 后台时间展示与定时发布使用的时区 |
+| `AIRBLOG_SITE_NAME` | `AirBlog` | 站点名称，最多 60 个字符 |
+| `AIRBLOG_SITE_DESCRIPTION` | *（空）* | 首页和订阅简介，最多 200 个字符 |
+| `AIRBLOG_SITE_URL` | *（空）* | 站点公开地址，例如 `https://blog.example.com`，不带路径 |
 | `AIRBLOG_SECURE_COOKIES` | `false` | 通过 HTTPS 提供服务时请设为 `true` |
 | `AIRBLOG_TRUSTED_PROXIES` | *（空）* | 可信反向代理的 CIDR 列表（逗号分隔），用于解析 `X-Forwarded-For` |
 
-> **反向代理提示**：若通过 Nginx / Caddy 等反向代理部署并启用文章附件功能，请确保代理允许至少 `1 MiB` 的请求体大小（用于分片上传）。HTTPS 环境下请开启 `AIRBLOG_SECURE_COOKIES=true` 并正确配置 `AIRBLOG_TRUSTED_PROXIES`。
+配置 `AIRBLOG_SITE_URL` 后，首页和文章页提供规范链接。未启用访客验证时，读者可以通过页脚的 `/feed.xml` 订阅最新 20 篇公开文章，搜索引擎可以读取 `/sitemap.xml`。未设置站点地址或启用 Turnstile 时，两个 XML 地址均返回 404。
+
+> 反向代理需要为附件分片、文章保存和 MCP 请求分别允许 `1 MiB`、`2 MiB` 和 `4 MiB` 的请求体。可以统一设置为 `4 MiB`，由 AirBlog 按路由进一步限制。HTTPS 环境下请开启 `AIRBLOG_SECURE_COOKIES=true` 并正确配置 `AIRBLOG_TRUSTED_PROXIES`。
 
 ### 可选：Cloudflare Turnstile 人机验证
 
@@ -106,6 +114,8 @@ codex mcp add airblog --url http://127.0.0.1:8080/mcp --bearer-token-env-var AIR
 
 - **只读权限**：`list_posts`、`get_post`、`site_stats`
 - **编辑权限**：`save_post`、`import_markdown`、`set_publication`
+
+只读权限可以查看草稿。用 `list_posts` 的 `query` 查标题、别名片段或精确的 `/posts/别名` 路径，用 `status` 筛选 `draft`、`scheduled` 或 `published`。更新文章时省略 `slug` 即可保留原链接。
 
 ---
 

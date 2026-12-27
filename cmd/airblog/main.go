@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -16,20 +17,23 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata"
 )
 
 type config struct {
-	addr, dbPath, password, timezone string
-	secureCookies                    bool
-	trustedProxies                   []netip.Prefix
+	addr, dbPath, password, timezone   string
+	siteName, siteDescription, siteURL string
+	secureCookies                     bool
+	trustedProxies                    []netip.Prefix
 }
 
 type app struct {
 	db            *sql.DB
 	attachmentDir string
+	uploadMu      sync.Mutex
 	now           func() time.Time
 	zone          *time.Location
 	adminPassword [sha256.Size]byte
@@ -50,6 +54,8 @@ func readConfig() (config, error) {
 	cfg := config{
 		addr: env("AIRBLOG_ADDR", "127.0.0.1:8080"), dbPath: env("AIRBLOG_DB", "data/airblog.sqlite3"),
 		password: os.Getenv("AIRBLOG_ADMIN_PASSWORD"), timezone: env("AIRBLOG_TIMEZONE", "Asia/Shanghai"),
+		siteName: os.Getenv("AIRBLOG_SITE_NAME"), siteDescription: os.Getenv("AIRBLOG_SITE_DESCRIPTION"),
+		siteURL: os.Getenv("AIRBLOG_SITE_URL"),
 	}
 	var err error
 	cfg.secureCookies, err = strconv.ParseBool(env("AIRBLOG_SECURE_COOKIES", "false"))
@@ -69,9 +75,45 @@ func readConfig() (config, error) {
 	return cfg, nil
 }
 
+// Use an explicit public origin for canonical links and machine-readable
+// feeds. Do not infer the scheme or hostname from a proxy request.
+func (cfg *config) normalizeSite() error {
+	cfg.siteName = strings.TrimSpace(cfg.siteName)
+	cfg.siteDescription = strings.TrimSpace(cfg.siteDescription)
+	cfg.siteURL = strings.TrimSpace(cfg.siteURL)
+	if cfg.siteName == "" {
+		cfg.siteName = "AirBlog"
+	}
+	if !validSingleLine(cfg.siteName, 60) {
+		return errors.New("AIRBLOG_SITE_NAME must be a single line of up to 60 characters")
+	}
+	if cfg.siteDescription != "" && !validSingleLine(cfg.siteDescription, 200) {
+		return errors.New("AIRBLOG_SITE_DESCRIPTION must be a single line of up to 200 characters")
+	}
+	if cfg.siteURL == "" {
+		return nil
+	}
+	u, err := url.Parse(cfg.siteURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" ||
+		u.User != nil || (u.Path != "" && u.Path != "/") || u.RawPath != "" || strings.ContainsAny(cfg.siteURL, "?#") ||
+		strings.HasSuffix(u.Host, ":") {
+		return errors.New("AIRBLOG_SITE_URL must be an HTTP or HTTPS origin without a path, query, credentials or fragment")
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return errors.New("AIRBLOG_SITE_URL must use a valid port")
+		}
+	}
+	cfg.siteURL = u.Scheme + "://" + u.Host
+	return nil
+}
+
 func openApp(ctx context.Context, cfg config) (*app, error) {
 	if len(cfg.password) < 12 {
 		return nil, errors.New("set AIRBLOG_ADMIN_PASSWORD to at least 12 bytes")
+	}
+	if err := cfg.normalizeSite(); err != nil {
+		return nil, err
 	}
 	zone, err := time.LoadLocation(cfg.timezone)
 	if err != nil {
@@ -81,6 +123,14 @@ func openApp(ctx context.Context, cfg config) (*app, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Fail on configuration or embedded template errors before upgrading a database.
+	password := sha256.Sum256([]byte(cfg.password))
+	cfg.password = ""
+	app := &app{now: time.Now, zone: zone, adminPassword: password, config: cfg, attachmentDir: dbPath + ".attachments"}
+	if err := app.turnstile.load(dbPath + ".turnstile.json"); err != nil {
+		return nil, err
+	}
+	app.webTemplates = app.templates()
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0700); err != nil {
 		return nil, err
 	}
@@ -103,15 +153,7 @@ func openApp(ctx context.Context, cfg config) (*app, error) {
 		db.Close()
 		return nil, fmt.Errorf("initialize SQLite: %w", err)
 	}
-	password := sha256.Sum256([]byte(cfg.password))
-	cfg.password = ""
-	app := &app{db: db, now: time.Now, zone: zone, adminPassword: password, config: cfg}
-	app.attachmentDir = dbPath + ".attachments"
-	if err := app.turnstile.load(dbPath + ".turnstile.json"); err != nil {
-		db.Close()
-		return nil, err
-	}
-	app.webTemplates = app.templates()
+	app.db = db
 	return app, nil
 }
 
@@ -120,10 +162,10 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version == 2 {
+	if version == 3 {
 		return nil
 	}
-	if version != 0 && version != 1 {
+	if version < 0 || version > 2 {
 		return fmt.Errorf("unsupported database version %d", version)
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -154,7 +196,11 @@ func migrate(ctx context.Context, db *sql.DB) error {
 			updated_at INTEGER NOT NULL
 		);
 		CREATE INDEX IF NOT EXISTS attachments_post ON attachments(post_id, updated_at);
-		PRAGMA user_version = 2;
+		ALTER TABLE posts ADD COLUMN trashed_at INTEGER;
+		CREATE INDEX posts_trashed_at ON posts(trashed_at DESC, id DESC) WHERE trashed_at IS NOT NULL;
+		CREATE TABLE post_sequence (last_id INTEGER NOT NULL);
+		INSERT INTO post_sequence SELECT COALESCE(MAX(id), 0) FROM posts;
+		PRAGMA user_version = 3;
 	`)
 	if err != nil {
 		return err
@@ -169,39 +215,61 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	return serve(ctx, cfg)
+}
+
+func serve(ctx context.Context, cfg config) error {
+	// Keep the port reserved across migration. A failed bind must leave the
+	// database usable by the previous version that may still be running.
+	var lc net.ListenConfig
+	listener, err := lc.Listen(ctx, "tcp", cfg.addr)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
 	app, err := openApp(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	defer app.db.Close()
-	app.cleanRecords(ctx)
-	go func() {
+	// Start serving without waiting for old attachment files to be removed.
+	// Keep one cleanup worker and stop it before closing SQLite.
+	cleanupCtx, stopCleanup := context.WithCancel(ctx)
+	var cleanup sync.WaitGroup
+	defer func() {
+		stopCleanup()
+		cleanup.Wait()
+		app.db.Close()
+	}()
+	cleanup.Go(func() {
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()
 		for {
+			app.cleanRecords(cleanupCtx)
 			select {
-			case <-ctx.Done():
+			case <-cleanupCtx.Done():
 				return
 			case <-ticker.C:
-				app.cleanRecords(ctx)
 			}
 		}
-	}()
+	})
 	server := &http.Server{
 		Addr: cfg.addr, Handler: app.routes(), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 20 * time.Second, WriteTimeout: 30 * time.Second,
 		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,
 	}
+	defer server.Close() // Close remaining connections on a serve error or shutdown timeout.
 	serveError := make(chan error, 1)
-	go func() { serveError <- server.ListenAndServe() }()
-	slog.Info("AirBlog", "address", cfg.addr, "admin", "/admin/")
+	go func() { serveError <- server.Serve(listener) }()
+	slog.Info("AirBlog", "address", listener.Addr().String(), "admin", "/admin/")
 	select {
 	case err := <-serveError:
 		return err
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return server.Shutdown(shutdown)
+		err := server.Shutdown(shutdown)
+		<-serveError
+		return err
 	}
 }
 

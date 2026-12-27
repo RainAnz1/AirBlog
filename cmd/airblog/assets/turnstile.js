@@ -29,14 +29,14 @@
       const endpoint = '/turnstile/verify'
       const response = await fetch(endpoint, {
         method: 'POST', body: new URLSearchParams({ 'cf-turnstile-response': token }),
-        redirect: 'error', signal: AbortSignal.timeout(12000)
+        redirect: 'error', signal: AbortSignal.timeout?.(12000)
       })
       if (response.status !== 204) {
         failed(response.status === 403 ? '验证已失效，请重新验证。' : '验证服务暂时不可用，请稍后重试。')
         return
       }
       // Check the HttpOnly cookie first. A blocked cookie must not cause a reload loop.
-      const check = await fetch(endpoint, {cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(8000)})
+      const check = await fetch(endpoint, {cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout?.(8000)})
       if (check.status !== 204) {
         failed('无法保存验证结果，请允许 Cookie 后重试。')
         return

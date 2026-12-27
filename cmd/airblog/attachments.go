@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -28,6 +29,7 @@ const (
 )
 
 var attachmentID = regexp.MustCompile(`^[A-Z2-7]{26,64}$`)
+var errUploadConflict = errors.New("分片与已上传的文件不一致，请重新上传")
 
 type attachment struct {
 	ID, Name string
@@ -35,6 +37,15 @@ type attachment struct {
 	Pending  bool
 	Remove   bool
 }
+
+// Only a failed add_file can be retried as a fresh upload.
+type invalidUploadError struct{ ID string }
+
+func (e *invalidUploadError) Error() string {
+	return "附件未传完、已过期或已被使用，请检查后重新上传"
+}
+
+func (e *invalidUploadError) Unwrap() error { return validationError(e.Error()) }
 
 func (f attachment) SizeLabel() string {
 	if f.Size >= 1<<20 {
@@ -94,53 +105,93 @@ func (a *app) writeAttachment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "上传位置无效", http.StatusBadRequest)
 		return
 	}
-	// Read one bounded chunk before taking the single SQLite connection.
-	buf, err := io.ReadAll(r.Body)
+	// Browser uploads normally have a known size. Allocate just one buffer
+	// per chunk; the route also bounds requests with no Content-Length.
+	var buf []byte
+	if r.ContentLength > 0 && r.ContentLength <= chunkSize {
+		buf = make([]byte, int(r.ContentLength))
+		_, err = io.ReadFull(r.Body, buf)
+	} else if r.ContentLength < 0 {
+		buf, err = io.ReadAll(r.Body)
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || os.IsTimeout(err) {
+		http.Error(w, "分片传输中断，请重试。", http.StatusRequestTimeout)
+		return
+	}
 	if err != nil || len(buf) == 0 || len(buf) > chunkSize {
 		http.Error(w, "无法读取文件分片", http.StatusBadRequest)
 		return
 	}
-	ctx := r.Context()
-	tx, err := a.db.BeginTx(ctx, nil)
-	if err != nil {
-		a.internalError(w, err)
-		return
-	}
-	defer tx.Rollback()
-	var received, size int64
-	err = tx.QueryRowContext(ctx, `SELECT received, size FROM attachments
-		WHERE id = ? AND post_id IS NULL AND updated_at > ?`, id, a.now().Add(-uploadLifetime).Unix()).Scan(&received, &size)
-	if errors.Is(err, sql.ErrNoRows) {
+	err = a.storeChunk(r.Context(), id, offset, buf)
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, sql.ErrNoRows):
 		http.NotFound(w, r)
-		return
-	}
-	if err != nil {
+	case errors.Is(err, errUploadConflict):
+		http.Error(w, err.Error(), http.StatusConflict)
+	case r.Context().Err() == nil:
 		a.internalError(w, err)
-		return
+	}
+}
+
+// This single-instance blog serializes file writes independently of SQLite.
+// In particular, a slow final Sync must not block page reads or draft saves.
+func (a *app) storeChunk(ctx context.Context, id string, offset int64, buf []byte) error {
+	a.uploadMu.Lock()
+	defer a.uploadMu.Unlock()
+	var received, size int64
+	err := a.db.QueryRowContext(ctx, `SELECT received, size FROM attachments
+		WHERE id = ? AND post_id IS NULL AND updated_at > ?`, id, a.now().Add(-uploadLifetime).Unix()).Scan(&received, &size)
+	if err != nil {
+		return err
 	}
 	end := offset + int64(len(buf))
 	if end == received {
-		// The previous response may have been lost. Never append a retry twice.
-		w.WriteHeader(http.StatusNoContent)
-		return
+		// Only acknowledge a lost response when the bytes are actually on disk.
+		return a.checkChunk(id, offset, buf)
 	}
 	if offset != received || end > size {
-		http.Error(w, "上传位置与文件大小不符", http.StatusConflict)
-		return
+		return errUploadConflict
 	}
 	if err := a.writeChunk(id, offset, buf, end == size); err != nil {
-		a.internalError(w, err)
-		return
+		if errors.Is(err, os.ErrNotExist) {
+			return errUploadConflict
+		}
+		return err
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE attachments SET received = ?, updated_at = ? WHERE id = ?", end, a.now().Unix(), id)
-	if err == nil {
-		err = tx.Commit()
+	// Cancellation during the write must win. Never revive a discarded file.
+	now := a.now()
+	result, err := a.db.ExecContext(ctx, `UPDATE attachments SET received = ?, updated_at = ?
+		WHERE id = ? AND received = ? AND post_id IS NULL AND updated_at > ?`,
+		end, now.Unix(), id, offset, now.Add(-uploadLifetime).Unix())
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return errUploadConflict
+	}
+	return nil
+}
+
+func (a *app) checkChunk(id string, offset int64, buf []byte) error {
+	f, err := os.OpenInRoot(a.attachmentDir, id)
+	if errors.Is(err, os.ErrNotExist) {
+		return errUploadConflict
 	}
 	if err != nil {
-		a.internalError(w, err)
-		return
+		return err
 	}
-	w.WriteHeader(http.StatusNoContent)
+	defer f.Close()
+	stored := make([]byte, len(buf))
+	if _, err := f.ReadAt(stored, offset); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	} else if err != nil || !bytes.Equal(stored, buf) {
+		return errUploadConflict
+	}
+	return nil
 }
 
 func (a *app) writeChunk(id string, offset int64, buf []byte, last bool) error {
@@ -157,9 +208,13 @@ func (a *app) writeChunk(id string, offset int64, buf []byte, last bool) error {
 	if err != nil {
 		return err
 	}
-	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() < offset {
+	info, err := f.Stat()
+	if err != nil {
+		return errors.Join(err, f.Close())
+	}
+	if !info.Mode().IsRegular() || info.Size() < offset {
 		f.Close()
-		return errors.New("incomplete attachment on disk")
+		return errUploadConflict
 	}
 	// A failed transaction can leave an uncommitted tail. Overwrite it on retry.
 	if _, err = f.WriteAt(buf, offset); err == nil && last {
@@ -178,25 +233,50 @@ func (a *app) cancelAttachment(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (a *app) updateAttachments(ctx context.Context, tx *sql.Tx, postID int64, add, remove []string) error {
+// Stat only newly added uploads, before taking the database connection.
+// The claim below checks this size against the completed upload in SQLite.
+func (a *app) pendingFiles(ids []string) ([]attachment, error) {
+	files := make([]attachment, 0, len(ids))
+	for _, id := range ids {
+		if !attachmentID.MatchString(id) {
+			return nil, &invalidUploadError{ID: id}
+		}
+		info, err := os.Lstat(filepath.Join(a.attachmentDir, id))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			return nil, &invalidUploadError{ID: id}
+		}
+		files = append(files, attachment{ID: id, Size: info.Size()})
+	}
+	return files, nil
+}
+
+func (a *app) updateAttachments(ctx context.Context, tx *sql.Tx, postID int64, add []attachment, remove []string) error {
 	for _, id := range remove {
 		result, err := tx.ExecContext(ctx, `UPDATE attachments SET post_id = NULL, updated_at = 0
 			WHERE id = ? AND post_id = ?`, id, postID)
 		if err != nil {
 			return err
 		}
-		if n, err := result.RowsAffected(); err != nil || n != 1 {
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
 			return validationError("附件已变更，请重新打开文章")
 		}
 	}
-	for _, id := range add {
+	for _, file := range add {
 		result, err := tx.ExecContext(ctx, `UPDATE attachments SET post_id = ? WHERE id = ?
-			AND post_id IS NULL AND received = size AND updated_at > ?`, postID, id, a.now().Add(-uploadLifetime).Unix())
+			AND post_id IS NULL AND received = size AND size = ? AND updated_at > ?`,
+			postID, file.ID, file.Size, a.now().Add(-uploadLifetime).Unix())
 		if err != nil {
 			return err
 		}
-		if n, err := result.RowsAffected(); err != nil || n != 1 {
-			return validationError("附件未传完、已过期或已被使用，请检查后重新上传")
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return &invalidUploadError{ID: file.ID}
 		}
 	}
 	return nil
@@ -208,7 +288,7 @@ func (a *app) postAttachments(ctx context.Context, item post) ([]attachment, err
 	}
 	// A concurrent edit may have reverted the post to draft and added private files.
 	rows, err := a.db.QueryContext(ctx, `SELECT f.id, f.name, f.size FROM attachments f
-		JOIN posts p ON f.post_id = p.id WHERE p.id = ? AND p.revision = ? AND f.received = f.size
+		JOIN posts p ON f.post_id = p.id WHERE p.id = ? AND p.revision = ? AND p.trashed_at IS NULL AND f.received = f.size
 		ORDER BY f.rowid`, item.ID, item.Revision)
 	if err != nil {
 		return nil, err
@@ -271,7 +351,7 @@ func (a *app) serveAttachment(w http.ResponseWriter, r *http.Request, admin bool
 	var size int64
 	err := a.db.QueryRowContext(r.Context(), `SELECT f.name, f.size FROM attachments f
 		LEFT JOIN posts p ON f.post_id = p.id WHERE f.id = ? AND f.received = f.size
-		AND (p.publish_at <= ? OR (? AND (p.id IS NOT NULL OR f.updated_at > ?)))`,
+		AND p.trashed_at IS NULL AND (p.publish_at <= ? OR (? AND (p.id IS NOT NULL OR f.updated_at > ?)))`,
 		id, a.now().Unix(), admin, a.now().Add(-uploadLifetime).Unix()).Scan(&name, &size)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.NotFound(w, r)
@@ -311,30 +391,56 @@ func (w downloadWriter) Write(p []byte) (int, error) {
 
 // Claim expired, unassociated rows before removing their files. Marked rows cannot
 // be published or resumed, even if cleanup is interrupted and retried later.
-func (a *app) cleanAttachments(ctx context.Context) error {
+func (a *app) claimExpiredUploads(ctx context.Context) ([]string, error) {
+	a.uploadMu.Lock()
+	defer a.uploadMu.Unlock()
 	rows, err := a.db.QueryContext(ctx, `UPDATE attachments SET updated_at = 0
 		WHERE post_id IS NULL AND updated_at <= ? RETURNING id`, a.now().Add(-uploadLifetime).Unix())
 	if err != nil {
-		return err
+		return nil, err
 	}
-	ids, err := sqlRowsIDs(rows)
+	return sqlRowsIDs(rows)
+}
+
+func (a *app) cleanAttachments(ctx context.Context) error {
+	ids, err := a.claimExpiredUploads(ctx)
 	if err != nil {
 		return err
 	}
-	var failures []error
-	for _, id := range ids {
-		if !attachmentID.MatchString(id) {
+	var firstFailure error
+	var failed int
+	// Release the database between batches. Only forget files that were
+	// successfully removed or already missing, so failures remain retryable.
+	for batch := range slices.Chunk(ids, 128) {
+		var removed []any
+		for _, id := range batch {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !attachmentID.MatchString(id) {
+				continue
+			}
+			if err := os.Remove(filepath.Join(a.attachmentDir, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				if firstFailure == nil {
+					firstFailure = err
+				}
+				failed++
+				continue
+			}
+			removed = append(removed, id)
+		}
+		if len(removed) == 0 {
 			continue
 		}
-		if err := os.Remove(filepath.Join(a.attachmentDir, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			failures = append(failures, err)
-			continue
-		}
-		if _, err := a.db.ExecContext(ctx, "DELETE FROM attachments WHERE id = ? AND post_id IS NULL AND updated_at = 0", id); err != nil {
+		query := "DELETE FROM attachments WHERE post_id IS NULL AND updated_at = 0 AND id IN (?" + strings.Repeat(",?", len(removed)-1) + ")"
+		if _, err := a.db.ExecContext(ctx, query, removed...); err != nil {
 			return err
 		}
 	}
-	return errors.Join(failures...)
+	if firstFailure != nil {
+		return fmt.Errorf("failed to remove %d attachments, first error: %w", failed, firstFailure)
+	}
+	return nil
 }
 
 func sqlRowsIDs(rows *sql.Rows) ([]string, error) {

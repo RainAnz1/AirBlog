@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -49,7 +50,9 @@ func unauthorizedAgent(w http.ResponseWriter) {
 }
 
 type mcpPage struct {
-	Page int `json:"page,omitempty" jsonschema:"Page number, starting at 1."`
+	Page   int    `json:"page,omitempty" jsonschema:"Page number, starting at 1."`
+	Query  string `json:"query,omitempty" jsonschema:"Title or slug fragment, or an exact /posts/<slug> path. Up to 150 characters after trimming."`
+	Status string `json:"status,omitempty" jsonschema:"Filter by published, draft, or scheduled. Omit or leave empty for all states."`
 }
 
 type mcpPosts struct {
@@ -73,6 +76,37 @@ type mcpPublication struct {
 	Schedule string `json:"schedule,omitempty" jsonschema:"Future time in RFC 3339 for schedule."`
 }
 
+// Changing visibility must also work for older posts whose metadata no
+// longer meets the editor's validation rules. Never rewrite their content.
+func (a *app) setPublication(ctx context.Context, input mcpPublication) (post, error) {
+	if input.Action != "draft" && input.Action != "publish" && input.Action != "schedule" {
+		return post{}, validationError("publication action must be draft, publish, or schedule")
+	}
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return post{}, err
+	}
+	defer tx.Rollback()
+	now := a.now()
+	published, err := publicationTime(input.Action, input.Schedule, now)
+	if err != nil {
+		return post{}, err
+	}
+	item, err := scanPost(tx.QueryRowContext(ctx, "UPDATE posts SET "+updatePublication+postColumns,
+		input.Action, input.Action, now.Unix(), published, now.Unix(), input.ID, input.Revision), now)
+	if errors.Is(err, sql.ErrNoRows) {
+		var exists int
+		if err := tx.QueryRowContext(ctx, "SELECT 1 FROM posts WHERE id = ? AND trashed_at IS NULL", input.ID).Scan(&exists); err != nil {
+			return post{}, err
+		}
+		return post{}, errPostChanged
+	}
+	if err != nil {
+		return post{}, err
+	}
+	return a.commitPost(tx, item, input.Action)
+}
+
 func toolError(err error) error {
 	if err == nil {
 		return nil
@@ -92,7 +126,7 @@ func (a *app) mcpServer(write bool) *mcp.Server {
 		Instructions: "Use list_posts to discover posts and get_post for markdown and the current revision. Save new material as a draft unless asked to publish or schedule it. Scheduled timestamps use RFC 3339. Refresh the post before retrying a revision conflict.",
 	})
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
-	mcp.AddTool(server, &mcp.Tool{Name: "list_posts", Description: "List blog posts and their publication states, including drafts.", Annotations: readOnly},
+	mcp.AddTool(server, &mcp.Tool{Name: "list_posts", Description: "List posts including drafts. Filter by title, slug or exact article path and publication state. To continue, pass next_page as page with the same filters.", Annotations: readOnly},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input mcpPage) (*mcp.CallToolResult, mcpPosts, error) {
 			page := input.Page
 			if page == 0 {
@@ -101,7 +135,16 @@ func (a *app) mcpServer(write bool) *mcp.Server {
 			if page < 1 || page > 10000 {
 				return nil, mcpPosts{}, errors.New("page must be between 1 and 10000")
 			}
-			items, more, err := a.listPosts(ctx, page, postFilter{})
+			filter := postFilter{Query: strings.TrimSpace(input.Query), Status: input.Status}
+			if utf8.RuneCountInString(filter.Query) > 150 {
+				return nil, mcpPosts{}, errors.New("query must be at most 150 characters")
+			}
+			switch filter.Status {
+			case "", "published", "draft", "scheduled":
+			default:
+				return nil, mcpPosts{}, errors.New("status must be empty, published, draft, or scheduled")
+			}
+			items, more, err := a.listPosts(ctx, page, filter)
 			result := mcpPosts{Posts: items}
 			if more && page < 10000 {
 				result.NextPage = page + 1
@@ -121,7 +164,7 @@ func (a *app) mcpServer(write bool) *mcp.Server {
 	if !write {
 		return server
 	}
-	mcp.AddTool(server, &mcp.Tool{Name: "save_post", Description: "Create a draft or replace the title, slug and Markdown of an existing article."},
+	mcp.AddTool(server, &mcp.Tool{Name: "save_post", Description: "Create a draft or replace an article's title and Markdown. On edits, omit slug to keep the existing URL."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input postInput) (*mcp.CallToolResult, post, error) {
 			item, err := a.savePost(ctx, input)
 			return nil, item, toolError(err)
@@ -137,15 +180,7 @@ func (a *app) mcpServer(write bool) *mcp.Server {
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "set_publication", Description: "Publish, schedule, or return a post to draft while preserving its content."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input mcpPublication) (*mcp.CallToolResult, post, error) {
-			if input.Action != "draft" && input.Action != "publish" && input.Action != "schedule" {
-				return nil, post{}, errors.New("publication action must be draft, publish, or schedule")
-			}
-			item, err := a.getPost(ctx, input.ID)
-			if err != nil {
-				return nil, post{}, toolError(err)
-			}
-			item, err = a.savePost(ctx, postInput{ID: item.ID, Revision: input.Revision,
-				Title: item.Title, Slug: item.Slug, Markdown: item.Markdown, Publication: input.Action, Schedule: input.Schedule})
+			item, err := a.setPublication(ctx, input)
 			return nil, item, toolError(err)
 		})
 	return server

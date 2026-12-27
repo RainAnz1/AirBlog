@@ -11,10 +11,127 @@
   root.dataset.theme = preference('theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
   root.dataset.layout = preference('layout') === 'grid' ? 'grid' : 'list'
 
+  // Keep article URLs shareable. Only restore the public listing's own filters.
+  function restoreListingLinks() {
+    const links = document.querySelectorAll('[data-back-to-list]')
+    if (!links.length || !document.referrer) return
+    const source = new URL(document.referrer)
+    if (source.origin !== location.origin || source.pathname !== '/') return
+
+    const target = new URL('/', location.origin)
+    const filters = target.searchParams
+    const query = source.searchParams.get('q')?.trim()
+    const page = source.searchParams.get('page')
+    if (source.searchParams.get('archive') === '1') filters.set('archive', '1')
+    if (query && [...query].length <= 150) filters.set('q', query)
+    if (/^([1-9]\d{0,3}|10000)$/.test(page) && page !== '1') filters.set('page', page)
+    // A missing or moved entry still leads to the original list.
+    target.hash = document.querySelector('[data-list-entry]')?.dataset.listEntry || ''
+    let label = ''
+    if (filters.has('q')) label = '返回搜索结果'
+    else if (filters.has('archive')) label = '返回归档'
+    else if (filters.has('page')) label = '返回第 ' + page + ' 页'
+    for (const link of links) {
+      link.href = target.href
+      if (label) link.querySelector('span').textContent = label
+    }
+  }
+
+  function enhanceArticle() {
+    const template = document.getElementById('code-tools')
+    if (!template) return
+    let remaining = 256
+    for (const code of document.querySelectorAll('.reader .prose pre > code')) {
+      if (!code.textContent.trim()) continue
+      const pre = code.parentElement
+      const block = document.createElement('div')
+      const tools = template.content.firstElementChild.cloneNode(true)
+      block.className = 'code-block'
+      tools.querySelector('span').textContent = code.className.match(/^language-(\S{1,32})$/)?.[1] || ''
+      pre.before(block)
+      block.append(tools, pre)
+      if (--remaining === 0) break
+    }
+
+    // Recheck after rotation or zoom, without observing every code block.
+    const prose = document.querySelector('.reader .prose')
+    const blocks = [...prose.querySelectorAll('pre, table')]
+    if (!blocks.length) return
+    let width
+    function updateScrollTargets() {
+      if (width === prose.clientWidth) return
+      width = prose.clientWidth
+      const wide = blocks.map(block => block.scrollWidth > block.clientWidth)
+      blocks.forEach((block, i) => {
+        if (wide[i]) block.tabIndex = 0
+        else block.removeAttribute('tabindex')
+      })
+    }
+    if (window.ResizeObserver) new ResizeObserver(updateScrollTargets).observe(prose)
+    else requestAnimationFrame(updateScrollTargets)
+  }
+
+  async function copyValue(button) {
+    const key = button.dataset.copy
+    const code = button.closest('.code-block')?.querySelector('pre > code')
+    const input = key === 'url' || code ? null : document.getElementById(key)
+    if (!code && !input && key !== 'url') return
+    const value = code ? code.textContent : input ? input.value :
+      document.querySelector('link[rel=canonical]')?.href || location.origin + location.pathname
+    const label = button.lastChild
+    const initial = label.textContent
+    // Preserve keyboard focus while suppressing repeated activations.
+    button.setAttribute('aria-disabled', 'true')
+    try {
+      await navigator.clipboard.writeText(value)
+      label.textContent = '已复制'
+    } catch {
+      if (code) {
+        window.getSelection()?.selectAllChildren(code)
+      } else if (input) {
+        input.focus()
+        input.select()
+      } else {
+        let link = document.getElementById('article-url')
+        if (!link) {
+          link = document.createElement('input')
+          link.id = 'article-url'
+          link.readOnly = true
+          link.setAttribute('aria-label', '文章链接')
+          button.after(link)
+        }
+        link.value = value
+        link.focus()
+        link.select()
+      }
+      label.textContent = '请手动复制'
+    } finally {
+      setTimeout(() => {
+        label.textContent = initial
+        button.removeAttribute('aria-disabled')
+      }, 1800)
+    }
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
-    document.querySelector('.theme')?.addEventListener('click', () => {
-      root.dataset.theme = preference('theme', root.dataset.theme === 'dark' ? 'light' : 'dark')
+    document.addEventListener('click', event => {
+      const button = event.target.closest('button[data-copy]')
+      if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true') copyValue(button)
     })
+    restoreListingLinks()
+    enhanceArticle()
+    const theme = document.querySelector('.theme')
+    if (theme) {
+      function updateThemeLabel() {
+        theme.title = root.dataset.theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'
+        theme.setAttribute('aria-label', theme.title)
+      }
+      updateThemeLabel()
+      theme.addEventListener('click', () => {
+        root.dataset.theme = preference('theme', root.dataset.theme === 'dark' ? 'light' : 'dark')
+        updateThemeLabel()
+      })
+    }
     const layouts = document.querySelectorAll('button[data-layout]')
     function updateLayout() {
       layouts.forEach(button => button.setAttribute('aria-pressed', button.dataset.layout === root.dataset.layout))
@@ -25,7 +142,8 @@
     }))
     updateLayout()
 
-    for (const group of document.querySelectorAll('.segments')) {
+    const groups = window.ResizeObserver && window.MutationObserver ? document.querySelectorAll('.segments') : []
+    for (const group of groups) {
       let pendingLink
       function moveLens(active) {
         const width = active.offsetWidth
@@ -95,27 +213,6 @@
           button.style.removeProperty('--pull-y')
         })
       }
-    }
-
-    for (const button of document.querySelectorAll('[data-copy]')) {
-      button.addEventListener('click', async () => {
-        const input = document.getElementById(button.dataset.copy)
-        const value = input ? input.value : location.href
-        const label = button.lastChild
-        const initial = label.textContent
-        button.disabled = true
-        try {
-          await navigator.clipboard.writeText(value)
-          label.textContent = '已复制'
-        } catch {
-          if (input) input.select()
-          label.textContent = input ? '请手动复制' : '请复制地址栏链接'
-        }
-        setTimeout(() => {
-          label.textContent = initial
-          button.disabled = false
-        }, 1800)
-      })
     }
   })
 })()
