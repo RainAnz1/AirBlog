@@ -9,7 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -67,8 +67,16 @@ func loginTarget(path string) string {
 		return path
 	}
 	if raw, ok := strings.CutPrefix(path, "/admin/posts/"); ok {
-		if id, err := strconv.ParseInt(raw, 10, 64); err == nil && id > 0 {
-			return "/admin/posts/" + strconv.FormatInt(id, 10)
+		id, suffix, nested := strings.Cut(raw, "/")
+		if _, valid := positiveID(id); !valid {
+			return "/admin/"
+		}
+		if !nested || suffix == "history" {
+			return path
+		}
+		version, history := strings.CutPrefix(suffix, "history/")
+		if _, valid := positiveID(version); history && valid {
+			return path
 		}
 	}
 	return "/admin/"
@@ -146,6 +154,8 @@ func (a *app) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+var agentPermissions = []string{"read", "draft", "write"}
+
 type agent struct {
 	ID         int64
 	Name       string
@@ -191,7 +201,7 @@ func (a *app) createAgent(ctx context.Context, name, permission string) (agentRe
 	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 80 {
 		return agentReceipt{}, validationError("Agent 名称需要 1–80 个字符")
 	}
-	if permission != "read" && permission != "write" {
+	if !slices.Contains(agentPermissions, permission) {
 		return agentReceipt{}, validationError("请选择 Agent 权限")
 	}
 	receipt := agentReceipt{Name: name, Permission: permission, Token: "ab_" + rand.Text()}

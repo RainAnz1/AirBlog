@@ -184,7 +184,13 @@ func TestLoginReturnsToKnownScreensOnly(t *testing.T) {
 	if got := send(t, h, formRequest("/admin/login", form, nil), http.StatusSeeOther).Header().Get("Location"); got != "/admin/posts/42" {
 		t.Fatalf("unexpected return destination %q", got)
 	}
-	for _, path := range []string{"//other.example", "https://other.example/", "/admin/posts/save", "/admin/logout", "/admin/agents/1/revoke"} {
+	for _, path := range []string{"/admin/posts/42/history", "/admin/posts/42/history/3"} {
+		if loginTarget(path) != path {
+			t.Fatalf("lost history destination %q", path)
+		}
+	}
+	for _, path := range []string{"//other.example", "https://other.example/", "/admin/posts/save", "/admin/logout", "/admin/agents/1/revoke",
+		"/admin/posts/42/history/0", "/admin/posts/42/history/3?x=1", "/admin/posts/42/history/../logout"} {
 		if got := loginTarget(path); got != "/admin/" {
 			t.Fatalf("unexpected target %q for %q", got, path)
 		}

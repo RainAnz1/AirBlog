@@ -12,17 +12,14 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-type agentPermissionKey struct{}
-
 func (a *app) mcpHandler() http.Handler {
-	read := a.mcpServer(false)
-	write := a.mcpServer(true)
-	handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
-		if r.Context().Value(agentPermissionKey{}) == "write" {
-			return write
-		}
-		return read
-	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	handlers := make(map[string]http.Handler)
+	for _, permission := range agentPermissions {
+		server := a.mcpServer(permission)
+		handlers[permission] = mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+			return server
+		}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 		if !strings.EqualFold(scheme, "Bearer") || !strings.HasPrefix(token, "ab_") {
@@ -40,7 +37,12 @@ func (a *app) mcpHandler() http.Handler {
 			a.internalError(w, err)
 			return
 		}
-		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), agentPermissionKey{}, permission)))
+		handler := handlers[permission]
+		if handler == nil {
+			unauthorizedAgent(w)
+			return
+		}
+		handler.ServeHTTP(w, r)
 	})
 }
 
@@ -51,7 +53,7 @@ func unauthorizedAgent(w http.ResponseWriter) {
 
 type mcpPage struct {
 	Page   int    `json:"page,omitempty" jsonschema:"Page number, starting at 1."`
-	Query  string `json:"query,omitempty" jsonschema:"Title or slug fragment, or an exact /posts/<slug> path. Up to 150 characters after trimming."`
+	Query  string `json:"query,omitempty" jsonschema:"Title or slug fragment, or an exact /p/<id> or /posts/<slug> path. Up to 150 characters after trimming."`
 	Status string `json:"status,omitempty" jsonschema:"Filter by published, draft, or scheduled. Omit or leave empty for all states."`
 }
 
@@ -121,9 +123,16 @@ func toolError(err error) error {
 	return errors.New("AirBlog could not complete this operation")
 }
 
-func (a *app) mcpServer(write bool) *mcp.Server {
+func (a *app) mcpServer(permission string) *mcp.Server {
+	access := "This token is read-only."
+	switch permission {
+	case "draft":
+		access = "You can create, import and edit drafts only. You cannot edit scheduled or published posts or change publication status."
+	case "write":
+		access = "Save new material as a draft unless asked to publish or schedule it. Scheduled timestamps use RFC 3339."
+	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "AirBlog", Version: "0.1.0"}, &mcp.ServerOptions{
-		Instructions: "Use list_posts to discover posts and get_post for markdown and the current revision. Save new material as a draft unless asked to publish or schedule it. Scheduled timestamps use RFC 3339. Refresh the post before retrying a revision conflict.",
+		Instructions: access + " Use list_posts to discover posts and get_post for Markdown and the current revision. Refresh the post before retrying a revision conflict.",
 	})
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	mcp.AddTool(server, &mcp.Tool{Name: "list_posts", Description: "List posts including drafts. Filter by title, slug or exact article path and publication state. To continue, pass next_page as page with the same filters.", Annotations: readOnly},
@@ -161,13 +170,21 @@ func (a *app) mcpServer(write bool) *mcp.Server {
 			stats, err := a.visitStats(ctx)
 			return nil, stats, toolError(err)
 		})
-	if !write {
+	if permission != "write" && permission != "draft" {
 		return server
 	}
-	mcp.AddTool(server, &mcp.Tool{Name: "save_post", Description: "Create a draft or replace an article's title and Markdown. On edits, omit slug to keep the existing URL."},
+	description := "Create a draft or replace an article's title and Markdown."
+	if permission == "draft" {
+		description = "Create or edit drafts only. Omit publication or use keep or draft. Omit schedule. Scheduled and published posts cannot be edited."
+	}
+	save := func(ctx context.Context, input postInput) (*mcp.CallToolResult, post, error) {
+		input.draftOnly = permission == "draft"
+		item, err := a.savePost(ctx, input)
+		return nil, item, toolError(err)
+	}
+	mcp.AddTool(server, &mcp.Tool{Name: "save_post", Description: description + " On edits, omit slug to keep the existing URL."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input postInput) (*mcp.CallToolResult, post, error) {
-			item, err := a.savePost(ctx, input)
-			return nil, item, toolError(err)
+			return save(ctx, input)
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "import_markdown", Description: "Parse a Markdown document and save it as a new draft."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input mcpImport) (*mcp.CallToolResult, post, error) {
@@ -175,9 +192,11 @@ func (a *app) mcpServer(write bool) *mcp.Server {
 			if err != nil {
 				return nil, post{}, toolError(err)
 			}
-			item, err := a.savePost(ctx, fields)
-			return nil, item, toolError(err)
+			return save(ctx, fields)
 		})
+	if permission != "write" {
+		return server
+	}
 	mcp.AddTool(server, &mcp.Tool{Name: "set_publication", Description: "Publish, schedule, or return a post to draft while preserving its content."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input mcpPublication) (*mcp.CallToolResult, post, error) {
 			item, err := a.setPublication(ctx, input)

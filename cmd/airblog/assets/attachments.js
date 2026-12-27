@@ -3,9 +3,12 @@
   const editor = form.querySelector('.editor')
   const fields = form.querySelector('.edit-grid')
   const picker = document.getElementById('attachment-picker')
+  const imagePicker = document.getElementById('image-picker')
+  const content = document.getElementById('markdown')
   const list = document.getElementById('attachment-list')
   const notice = document.getElementById('attachment-alert')
   const limit = Number(document.getElementById('attachments').dataset.limit)
+  const imageLimit = Number(document.getElementById('attachments').dataset.imageLimit)
   const endpoint = '/admin/attachments'
   const uploads = new WeakMap()
   let queue = Promise.resolve()
@@ -13,6 +16,28 @@
   function alertUser(message) {
     notice.hidden = !message
     notice.textContent = message
+  }
+
+  function insertImage(path) {
+    if (content.hidden) document.getElementById('write').click()
+    const at = content.selectionEnd
+    content.focus()
+    content.setRangeText('![图片描述](' + path + ')', at, at, 'end')
+    content.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  // An upload may finish after the author has edited the description, moved
+  // the image or deleted it. Only replace surviving references, never a caret.
+  function replaceReferences(before, after) {
+    const text = content.value
+    let i = text.lastIndexOf(before)
+    if (i < 0) return
+    while (i >= 0) {
+      content.setRangeText(after, i, i + before.length, 'preserve')
+      if (!i) break
+      i = text.lastIndexOf(before, i - 1)
+    }
+    content.dispatchEvent(new Event('input', { bubbles: true }))
   }
 
   function sizeLabel(bytes) {
@@ -48,10 +73,12 @@
     const input = row.querySelector('[name=add_file]')
     input.disabled = true
     input.value = ''
-    delete row.dataset.id
+    if (uploads.has(row)) delete row.dataset.id
     row.dataset.incomplete = ''
     row.dataset.failed = ''
     row.querySelector('.file-name').removeAttribute('href')
+    const insert = row.querySelector('[data-insert]')
+    if (insert) insert.hidden = true
     const status = row.querySelector('small')
     const state = uploads.get(row)
     if (!state) {
@@ -60,7 +87,7 @@
       return
     }
     cancelUpload(state.id)
-    uploads.set(row, { file: state.file, offset: 0 })
+    uploads.set(row, { file: state.file, offset: 0, reference: state.reference })
     const progress = row.querySelector('progress')
     progress.value = 0
     progress.hidden = true
@@ -87,13 +114,16 @@
     const controller = state.controller = new AbortController()
     const status = row.querySelector('small')
     const progress = row.querySelector('progress')
-    const label = sizeLabel(file.size)
+    const inline = row.hasAttribute('data-inline')
+    const label = (inline ? '正文图片 · ' : '') + sizeLabel(file.size)
     try {
       if (!state.id) {
         status.textContent = '准备上传…'
         const body = new URLSearchParams({ name: file.name, size: file.size })
+        if (inline) body.set('inline', '1')
         const { id, chunkSize } = await post(endpoint, body, controller)
-        if (!id || !Number.isSafeInteger(chunkSize) || chunkSize < 1) throw new Error('无法创建上传')
+        if (!/^[A-Z2-7]{26,64}$/.test(id) || !Number.isSafeInteger(chunkSize) || chunkSize < 1) throw new Error('无法创建上传')
+        if (!row.isConnected) return cancelUpload(id)
         state.id = row.dataset.id = id
         state.chunkSize = chunkSize
       }
@@ -106,6 +136,13 @@
         await post(url + '?offset=' + state.offset, file.slice(state.offset, end), controller)
         state.offset = progress.value = end
       }
+      if (!row.isConnected) return
+      if (inline) {
+        const path = '/images/' + state.id
+        replaceReferences(state.reference, path)
+        state.reference = path
+        row.querySelector('[data-insert]').hidden = false
+      }
       row.querySelector('.file-name').href = url
       row.querySelector('input').value = state.id
       row.querySelector('input').disabled = false
@@ -113,6 +150,9 @@
       progress.hidden = true
       status.textContent = label + ' · 已上传，待保存'
       delete row.dataset.incomplete
+      if (inline && content.hidden && !list.querySelector('[data-inline][data-incomplete]')) {
+        document.getElementById('preview').click()
+      }
       // Keep the File until the post claims it, even if the upload expires first.
       delete state.controller
       if (!list.querySelector('[data-incomplete]')) alertUser('')
@@ -137,10 +177,10 @@
       } else if (code >= 400 && code < 500 && code !== 408 && code !== 429) {
         progress.hidden = true
         status.textContent = code === 413 ? '超过服务器上传限制，请移除文件'
+          : code === 415 ? '图片格式不支持，请移除后选择 PNG、JPEG、GIF 或 WebP'
           : code === 400 ? '文件名或文件大小无效，请移除后重新选择'
           : '服务器拒绝上传，请移除文件并检查上传设置'
         row.querySelector('[data-remove]').textContent = '移除'
-        uploads.delete(row)
         return
       } else {
         status.textContent = error.name === 'Error' ? error.message : '网络中断或超时，重试可继续上传'
@@ -156,26 +196,52 @@
     queue = queue.then(() => upload(row))
   }
 
-  function addFiles(files) {
+  function isImage(file) {
+    return /^image\/(jpeg|png|gif|webp)$/i.test(file.type) ||
+      (!file.type && /\.(jpe?g|png|gif|webp)$/i.test(file.name))
+  }
+
+  function addFiles(files, mode = 'attachment') {
     if (!files.length) return
     for (const file of files) {
+      const inline = mode === 'image' || (mode === 'body' && isImage(file))
       const row = document.getElementById('attachment-row').content.firstElementChild.cloneNode(true)
       row.querySelector('.file-name').textContent = file.name
       row.querySelector('progress').setAttribute('aria-label', file.name + ' 上传进度')
       list.append(row)
-      if (!file.size || file.size > limit) {
+      if (!file.size || file.size > (inline ? imageLimit : limit) || (inline && !isImage(file))) {
         row.dataset.failed = ''
-        row.querySelector('small').textContent = !file.size ? '不能上传空文件' : '文件超过 500 MB，请移除后重新选择'
+        row.querySelector('small').textContent = !file.size ? '不能上传空文件'
+          : inline ? '请使用 10 MB 以内的 PNG、JPEG、GIF 或 WebP 图片' : '文件超过 500 MB，请移除后重新选择'
         row.querySelector('[data-remove]').textContent = '移除'
         continue
       }
-      uploads.set(row, { file, offset: 0 })
+      const state = { file, offset: 0 }
+      if (inline) {
+        row.dataset.inline = ''
+        const icon = row.querySelector('use')
+        icon.setAttribute('href', icon.getAttribute('href').split('#')[0] + '#Image')
+        state.reference = 'airblog-upload:' + crypto.getRandomValues(new Uint32Array(3)).join('-')
+        insertImage(state.reference)
+      }
+      uploads.set(row, state)
       enqueue(row)
     }
     form.dispatchEvent(new Event('input', { bubbles: true }))
-    list.lastElementChild.scrollIntoView({ block: 'nearest' })
+    if (mode === 'attachment' || list.querySelector('[data-failed]')) list.lastElementChild.scrollIntoView({ block: 'nearest' })
   }
 
+  document.getElementById('add-image').addEventListener('click', () => imagePicker.click())
+  imagePicker.addEventListener('change', () => {
+    addFiles(imagePicker.files, 'image')
+    imagePicker.value = ''
+  })
+  content.addEventListener('paste', event => {
+    const files = event.clipboardData?.files
+    if (!files?.length || fields.inert || event.clipboardData.getData('text/plain')) return
+    event.preventDefault()
+    addFiles(files, 'image')
+  })
   document.getElementById('add-attachment').addEventListener('click', () => picker.click())
   picker.addEventListener('change', () => {
     addFiles(picker.files)
@@ -200,7 +266,7 @@
     editor.classList.remove('dragging-files')
     if (!event.dataTransfer.files.length && !event.dataTransfer.types.includes('Files')) return
     event.preventDefault()
-    if (acceptsFiles(event.target)) addFiles(event.dataTransfer.files)
+    if (acceptsFiles(event.target)) addFiles(event.dataTransfer.files, event.target === content ? 'body' : 'attachment')
   })
 
   list.addEventListener('click', event => {
@@ -208,13 +274,25 @@
     if (!button) return
     const row = button.closest('li')
     if (button.hasAttribute('data-retry')) return enqueue(row)
+    if (button.hasAttribute('data-insert')) return insertImage('/images/' + row.dataset.id)
     const remove = row.querySelector('[name=remove_file]')
+    const state = uploads.get(row)
+    if (row.hasAttribute('data-inline') && !row.hasAttribute('data-removed')) {
+      const reference = state?.reference || '/images/' + row.dataset.id
+      if (reference.startsWith('airblog-upload:')) {
+        replaceReferences('![图片描述](' + reference + ')', '')
+        replaceReferences(reference, '')
+      } else if (content.value.includes(reference)) {
+        alertUser('正文仍在使用这张图片。请先删除对应的图片链接，再移除文件。')
+        return
+      }
+    }
     if (remove) {
       remove.disabled = !remove.disabled
       row.toggleAttribute('data-removed', !remove.disabled)
       button.textContent = remove.disabled ? '移除' : '撤销移除'
     } else {
-      uploads.get(row)?.controller?.abort()
+      state?.controller?.abort()
       cancelUpload(row.dataset.id)
       row.remove()
     }
@@ -224,10 +302,19 @@
 
   // Block publish, save and keyboard shortcuts before opening the confirmation dialog.
   window.addEventListener('submit', event => {
-    if (event.defaultPrevented || event.target !== form || !list.querySelector('[data-incomplete]')) return
+    if (event.defaultPrevented || event.target !== form) return
+    let message = ''
+    if (list.querySelector('[data-incomplete]')) {
+      message = '图片或附件尚未传完，请等待上传完成，或重试、移除失败的文件后再保存。'
+    } else if (/airblog-upload:\d+-\d+-\d+/.test(content.value)) {
+      message = '正文中还有未完成的图片链接，请删除或重新插入图片。'
+    } else if ([...list.querySelectorAll('[data-inline][data-removed]')].some(row => content.value.includes('/images/' + row.dataset.id))) {
+      message = '正文仍在引用待移除的图片，请撤销移除或删除对应链接。'
+    }
+    if (!message) return
     event.preventDefault()
     event.stopPropagation()
-    alertUser('附件尚未传完，请等待上传完成，或重试、移除失败的文件后再保存。')
+    alertUser(message)
     notice.scrollIntoView({ block: 'nearest' })
   }, true)
 })()

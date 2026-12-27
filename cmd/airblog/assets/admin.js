@@ -108,6 +108,9 @@
     let message = button.value === 'publish'
       ? '《' + document.getElementById('title').value + '》将立即对所有读者可见。'
       : button.dataset.message
+    if (button.value !== 'keep' && button.form.querySelector('.version-notice')) {
+      message = '将用编辑器中的标题、别名和正文覆盖当前文稿。' + message
+    }
     if (issue) {
       const tokenID = document.querySelector('.token-panel')?.dataset.tokenId
       if (event.target === issue && !tokenID) return

@@ -129,6 +129,14 @@
       let url
       try { url = new URL(value, base) } catch { continue }
       if (!['https:', 'http:'].includes(url.protocol) && !(link && ['mailto:', 'tel:'].includes(url.protocol))) continue
+      // A draft or pending image needs the admin cookie. Never put that
+      // private preview route in Markdown or rewrite an external image.
+      if (!link && value.startsWith('/images/') && url.origin === location.origin) {
+        const image = url.pathname.match(/^\/images\/([A-Z2-7]{26,64})$/)
+        if (image && form.querySelector('[data-inline][data-id="' + image[1] + '"]:not([data-removed])')) {
+          url.pathname = '/admin' + url.pathname
+        }
+      }
       node.setAttribute(attr, url.href)
       if (link) {
         node.target = '_blank'
@@ -358,7 +366,8 @@
     body.set('publication', action)
     // Ordinary edits keep the caret, undo history and any typing during the request.
     // New posts, file changes and publication controls need a fresh server view.
-    const stay = action === 'keep' && body.get('id') !== '0' && schedule.value === schedule.defaultValue &&
+    const stay = action === 'keep' && !form.querySelector('.version-notice') &&
+      body.get('id') !== '0' && schedule.value === schedule.defaultValue &&
       !body.has('add_file') && !body.has('remove_file')
     editedDuringSave = false
     saveAgain = false

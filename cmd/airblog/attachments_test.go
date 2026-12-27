@@ -153,8 +153,7 @@ func TestUpgradeAttachmentSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Simulate the previous schema in this test's disposable database.
-	if _, err := a.db.ExecContext(ctx, `DROP TABLE attachments; DROP INDEX posts_trashed_at;
-		ALTER TABLE posts DROP COLUMN trashed_at; DROP TABLE post_sequence; PRAGMA user_version = 1;`); err != nil {
+	if _, err := a.db.ExecContext(ctx, downgradeToV2+`DROP TABLE attachments; PRAGMA user_version = 1;`); err != nil {
 		t.Fatal(err)
 	}
 	if err := migrate(ctx, a.db); err != nil {

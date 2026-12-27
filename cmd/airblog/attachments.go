@@ -34,6 +34,7 @@ var errUploadConflict = errors.New("分片与已上传的文件不一致，请�
 type attachment struct {
 	ID, Name string
 	Size     int64
+	Inline   bool
 	Pending  bool
 	Remove   bool
 }
@@ -73,9 +74,14 @@ func (a *app) startAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimSpace(r.PostForm.Get("name"))
+	inline := r.PostForm.Get("inline") == "1"
 	size, err := strconv.ParseInt(r.PostForm.Get("size"), 10, 64)
 	if !validFilename(name) || err != nil || size <= 0 {
 		http.Error(w, "文件名无效或文件为空", http.StatusBadRequest)
+		return
+	}
+	if inline && size > maxImageSize {
+		http.Error(w, "单张正文图片不能超过 10 MiB", http.StatusRequestEntityTooLarge)
 		return
 	}
 	if size > maxAttachmentSize {
@@ -88,7 +94,8 @@ func (a *app) startAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 	id := rand.Text()
 	_, err = a.db.ExecContext(r.Context(),
-		"INSERT INTO attachments (id, name, size, updated_at) VALUES (?, ?, ?, ?)", id, name, size, a.now().Unix())
+		"INSERT INTO attachments (id, name, size, inline_image, updated_at) VALUES (?, ?, ?, ?, ?)",
+		id, name, size, inline, a.now().Unix())
 	if err != nil {
 		a.internalError(w, err)
 		return
@@ -130,6 +137,8 @@ func (a *app) writeAttachment(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	case errors.Is(err, errUploadConflict):
 		http.Error(w, err.Error(), http.StatusConflict)
+	case errors.Is(err, errUnsupportedImage):
+		http.Error(w, err.Error(), http.StatusUnsupportedMediaType)
 	case r.Context().Err() == nil:
 		a.internalError(w, err)
 	}
@@ -141,23 +150,32 @@ func (a *app) storeChunk(ctx context.Context, id string, offset int64, buf []byt
 	a.uploadMu.Lock()
 	defer a.uploadMu.Unlock()
 	var received, size int64
-	err := a.db.QueryRowContext(ctx, `SELECT received, size FROM attachments
-		WHERE id = ? AND post_id IS NULL AND updated_at > ?`, id, a.now().Add(-uploadLifetime).Unix()).Scan(&received, &size)
+	var inline bool
+	err := a.db.QueryRowContext(ctx, `SELECT received, size, inline_image FROM attachments
+		WHERE id = ? AND post_id IS NULL AND updated_at > ?`, id, a.now().Add(-uploadLifetime).Unix()).Scan(&received, &size, &inline)
 	if err != nil {
 		return err
 	}
 	end := offset + int64(len(buf))
-	if end == received {
+	retry := end == received
+	switch {
+	case retry:
 		// Only acknowledge a lost response when the bytes are actually on disk.
-		return a.checkChunk(id, offset, buf)
+		err = a.checkChunk(id, offset, buf)
+	case offset != received || end > size:
+		return errUploadConflict
+	default:
+		err = a.writeChunk(id, offset, buf, end == size)
 	}
-	if offset != received || end > size {
+	// Validate the assembled file before marking it complete, including on
+	// retries where only the final chunk has been compared with the client.
+	if err == nil && inline && end == size {
+		err = a.validateImageUpload(id)
+	}
+	if errors.Is(err, os.ErrNotExist) {
 		return errUploadConflict
 	}
-	if err := a.writeChunk(id, offset, buf, end == size); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return errUploadConflict
-		}
+	if err != nil || retry {
 		return err
 	}
 	// Cancellation during the write must win. Never revive a discarded file.
@@ -178,9 +196,6 @@ func (a *app) storeChunk(ctx context.Context, id string, offset int64, buf []byt
 
 func (a *app) checkChunk(id string, offset int64, buf []byte) error {
 	f, err := os.OpenInRoot(a.attachmentDir, id)
-	if errors.Is(err, os.ErrNotExist) {
-		return errUploadConflict
-	}
 	if err != nil {
 		return err
 	}
@@ -253,7 +268,7 @@ func (a *app) pendingFiles(ids []string) ([]attachment, error) {
 	return files, nil
 }
 
-func (a *app) updateAttachments(ctx context.Context, tx *sql.Tx, postID int64, add []attachment, remove []string) error {
+func (a *app) updateAttachments(ctx context.Context, tx *sql.Tx, postID int64, add []attachment, remove, images []string) error {
 	for _, id := range remove {
 		result, err := tx.ExecContext(ctx, `UPDATE attachments SET post_id = NULL, updated_at = 0
 			WHERE id = ? AND post_id = ?`, id, postID)
@@ -279,7 +294,15 @@ func (a *app) updateAttachments(ctx context.Context, tx *sql.Tx, postID int64, a
 			return &invalidUploadError{ID: file.ID}
 		}
 	}
-	return nil
+	// Publish only images owned by this article. A single bound list also
+	// handles posts with more references than SQLite's parameter limit.
+	ids, err := json.Marshal(images)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE attachments SET in_body = id IN (SELECT value FROM json_each(?))
+		WHERE post_id = ? AND inline_image = 1`, string(ids), postID)
+	return err
 }
 
 func (a *app) postAttachments(ctx context.Context, item post) ([]attachment, error) {
@@ -287,7 +310,7 @@ func (a *app) postAttachments(ctx context.Context, item post) ([]attachment, err
 		return nil, nil
 	}
 	// A concurrent edit may have reverted the post to draft and added private files.
-	rows, err := a.db.QueryContext(ctx, `SELECT f.id, f.name, f.size FROM attachments f
+	rows, err := a.db.QueryContext(ctx, `SELECT f.id, f.name, f.size, f.inline_image FROM attachments f
 		JOIN posts p ON f.post_id = p.id WHERE p.id = ? AND p.revision = ? AND p.trashed_at IS NULL AND f.received = f.size
 		ORDER BY f.rowid`, item.ID, item.Revision)
 	if err != nil {
@@ -297,7 +320,7 @@ func (a *app) postAttachments(ctx context.Context, item post) ([]attachment, err
 	var files []attachment
 	for rows.Next() {
 		var f attachment
-		if err := rows.Scan(&f.ID, &f.Name, &f.Size); err != nil {
+		if err := rows.Scan(&f.ID, &f.Name, &f.Size, &f.Inline); err != nil {
 			return nil, err
 		}
 		files = append(files, f)
@@ -317,8 +340,8 @@ func (a *app) renderEditor(w http.ResponseWriter, r *http.Request, code int, dat
 	}
 	for _, id := range r.PostForm["add_file"] {
 		f := attachment{ID: id, Pending: true}
-		err := a.db.QueryRowContext(r.Context(), `SELECT name, size FROM attachments WHERE id = ?
-			AND post_id IS NULL AND received = size AND updated_at > ?`, id, a.now().Add(-uploadLifetime).Unix()).Scan(&f.Name, &f.Size)
+		err := a.db.QueryRowContext(r.Context(), `SELECT name, size, inline_image FROM attachments WHERE id = ?
+			AND post_id IS NULL AND received = size AND updated_at > ?`, id, a.now().Add(-uploadLifetime).Unix()).Scan(&f.Name, &f.Size, &f.Inline)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -333,26 +356,43 @@ func (a *app) renderEditor(w http.ResponseWriter, r *http.Request, code int, dat
 }
 
 func (a *app) downloadAttachment(w http.ResponseWriter, r *http.Request) {
-	a.serveAttachment(w, r, false)
+	a.serveAttachment(w, r, attachmentAccess{})
 }
 
 func (a *app) adminDownload(w http.ResponseWriter, r *http.Request) {
-	a.serveAttachment(w, r, true)
+	a.serveAttachment(w, r, attachmentAccess{admin: true})
 }
 
-func (a *app) serveAttachment(w http.ResponseWriter, r *http.Request, admin bool) {
+type attachmentAccess struct{ admin, inline bool }
+
+func (a *app) serveAttachment(w http.ResponseWriter, r *http.Request, access attachmentAccess) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	id := r.PathValue("id")
 	if !attachmentID.MatchString(id) {
 		http.NotFound(w, r)
 		return
 	}
+	query := `SELECT f.name, f.size FROM attachments f
+		LEFT JOIN posts p ON f.post_id = p.id WHERE f.id = ? AND f.received = f.size
+		AND p.trashed_at IS NULL`
+	cutoff := a.now()
+	if access.admin {
+		query += " AND (p.id IS NOT NULL OR (f.post_id IS NULL AND f.updated_at > ?))"
+		cutoff = cutoff.Add(-uploadLifetime)
+	} else {
+		query += " AND p.publish_at <= ?"
+	}
+	if access.inline {
+		query += " AND f.inline_image = 1"
+		if !access.admin {
+			query += " AND f.in_body = 1"
+		}
+	} else if !access.admin {
+		query += " AND f.inline_image = 0"
+	}
 	var name string
 	var size int64
-	err := a.db.QueryRowContext(r.Context(), `SELECT f.name, f.size FROM attachments f
-		LEFT JOIN posts p ON f.post_id = p.id WHERE f.id = ? AND f.received = f.size
-		AND p.trashed_at IS NULL AND (p.publish_at <= ? OR (? AND (p.id IS NOT NULL OR f.updated_at > ?)))`,
-		id, a.now().Unix(), admin, a.now().Add(-uploadLifetime).Unix()).Scan(&name, &size)
+	err := a.db.QueryRowContext(r.Context(), query, id, cutoff.Unix()).Scan(&name, &size)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -373,8 +413,19 @@ func (a *app) serveAttachment(w http.ResponseWriter, r *http.Request, admin bool
 		return
 	}
 	h := w.Header()
-	h.Set("Content-Type", "application/octet-stream")
-	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	if access.inline {
+		kind, err := imageContentType(f)
+		if err != nil || size > maxImageSize {
+			http.NotFound(w, r)
+			return
+		}
+		h.Set("Content-Type", kind)
+		h.Set("Content-Disposition", "inline")
+	} else {
+		h.Set("Content-Type", "application/octet-stream")
+		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	}
+	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	h.Set("X-Robots-Tag", "noindex")
 	h.Set("ETag", strconv.Quote(id))
