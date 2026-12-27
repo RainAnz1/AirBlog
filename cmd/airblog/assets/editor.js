@@ -365,14 +365,31 @@
       if (!editedDuringSave) window.removeEventListener('beforeunload', warnBeforeLeaving)
       if (!stay || (wasScheduled && saved.status === 'published' && !editedDuringSave)) {
         fields.inert = true
-        location.replace(saved.editURL || '/admin/posts/' + saved.id + '?saved=1')
+        const editURL = saved.editURL || '/admin/posts/' + saved.id + '?saved=1'
+        location.replace(editURL)
         navigating = true
         keep.textContent = '已保存'
+        // If the GET is slow or cancelled, offer a fresh GET rather than
+        // unlocking a form whose IDs, revision or attachments are stale.
+        setTimeout(() => {
+          const reopen = document.createElement('a')
+          reopen.className = keep.className
+          reopen.href = editURL
+          reopen.textContent = '继续编辑'
+          reopen.title = '文章已保存，重新打开编辑器'
+          keep.replaceWith(reopen)
+          form.removeAttribute('aria-busy')
+        }, 1500)
         return
       }
       form.elements.namedItem('revision').value = saved.revision
-      if (title.value !== saved.title && title.value === body.get('title')) title.value = saved.title
-      if (slug.value !== saved.slug && slug.value === body.get('slug')) slug.value = saved.slug
+      const sameTitle = title.value === body.get('title')
+      if (sameTitle && title.value !== saved.title) title.value = saved.title
+      // An empty slug is derived from the current title. Do not pin the
+      // previous title's slug while another edit is waiting to be saved.
+      if (slug.value === body.get('slug') && (sameTitle || slug.value.trim()) && slug.value !== saved.slug) {
+        slug.value = saved.slug
+      }
       if (publishedLink) publishedLink.href = '/posts/' + saved.slug
       if (slugWarning) slugWarning.dataset.current = saved.slug
       updatePath()

@@ -76,7 +76,7 @@ func TestPublicDiscovery(t *testing.T) {
 		t.Fatalf("unexpected sitemap location: %q", got)
 	}
 
-	live, err := a.savePost(ctx, postInput{Title: "甲 & 乙", Slug: "中文", Markdown: "**重点** &amp; 说明", Publication: "publish"})
+	live, err := a.savePost(ctx, postInput{Title: "甲 & 乙", Slug: "中文", Markdown: "**重点** &amp; 说明 `<h1>`", Publication: "publish"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestPublicDiscovery(t *testing.T) {
 		t.Fatalf("unexpected RSS channel: %+v, %v", feed, err)
 	}
 	item := feed.Items[0]
-	if item.Title != live.Title || item.Link != link || item.Description != "重点 & 说明" ||
+	if item.Title != live.Title || item.Link != link || item.Description != "重点 &amp; 说明 &lt;h1&gt;" ||
 		item.PubDate != live.PublishAt.Format(time.RFC1123Z) || item.GUID.Value != base+"/#post-"+strconv.FormatInt(live.ID, 10) ||
 		!strings.Contains(rss.Body.String(), `isPermaLink="false"`) {
 		t.Fatalf("unexpected RSS item: %+v", item)

@@ -30,12 +30,18 @@ func TestPostExportRoundTrip(t *testing.T) {
 		{Title: title, Slug: strings.Repeat("文", 100), Markdown: "\n# " + title + "\n\nBody\n"},
 		{Title: "Live", Markdown: strings.Repeat("x", maxMarkdown), Publication: "publish"},
 		{Title: "Next", Publication: "schedule", Schedule: a.now().Add(time.Hour).Format(time.RFC3339)},
+		{Title: "Old title", Slug: "legacy", Markdown: "Original\r\nMarkdown\r\n"},
 	} {
 		item, err := a.savePost(ctx, input)
 		if err != nil {
 			t.Fatal(err)
 		}
 		posts = append(posts, item)
+	}
+	// A pre-v3 site could have multi-line titles. The archive must retain the
+	// source title and importing it must yield an editable single-line title.
+	if _, err := a.db.ExecContext(ctx, "UPDATE posts SET title = ? WHERE slug = 'legacy'", "Old\ntitle"); err != nil {
+		t.Fatal(err)
 	}
 	trash, err := a.savePost(ctx, postInput{Title: "Discarded"})
 	if err != nil {
@@ -76,12 +82,16 @@ func TestPostExportRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 		var info struct {
+			Title     string
 			Status    string
 			PublishAt *time.Time `yaml:"publish_at"`
 		}
 		if err := yaml.Unmarshal([]byte(header), &info); err != nil || info.Status != want.Status ||
 			(info.PublishAt == nil) != (want.PublishAt == nil) || (info.PublishAt != nil && !info.PublishAt.Equal(*want.PublishAt)) {
 			t.Fatalf("incorrect publication metadata in %s: %v", entry.Name, err)
+		}
+		if want.Slug == "legacy" && info.Title != "Old\ntitle" {
+			t.Fatal("export changed the original title")
 		}
 		input, err := parseMarkdown(entry.Name, string(data))
 		if err != nil {

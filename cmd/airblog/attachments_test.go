@@ -58,6 +58,11 @@ func TestAttachmentPublication(t *testing.T) {
 	}
 	request("POST", private+"?offset=0", "abc", nil, 303)
 	request("POST", private+"?offset=0", "abc", session, 204)
+	// A short body must leave the last confirmed offset available for retry.
+	interrupted := httptest.NewRequest(http.MethodPost, private+"?offset=3", strings.NewReader("d"))
+	interrupted.ContentLength = 3
+	interrupted.AddCookie(session)
+	send(t, h, interrupted, http.StatusRequestTimeout)
 	request("POST", private+"?offset=0", "xyz", session, 409)
 	request("POST", private+"?offset=0", "abc", session, 204)
 	request("POST", private+"?offset=4", "x", session, 409)

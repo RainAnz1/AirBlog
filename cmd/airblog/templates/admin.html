@@ -231,7 +231,7 @@
               <li class="file-row" data-id="{{.ID}}" {{if .Remove}}data-removed{{end}}>
                 {{template "icon" "FileText"}}
                 <div class="file-info">
-                  <a href="/admin/attachments/{{.ID}}" class="file-name">{{.Name}}</a>
+                  <a href="/admin/attachments/{{.ID}}" class="file-name" target="_blank" rel="noopener">{{.Name}}</a>
                   <small>{{.SizeLabel}}{{if .Pending}} · 已上传，待保存{{end}}</small>
                 </div>
                 {{if .Pending}}
@@ -247,7 +247,7 @@
             <li class="file-row" data-incomplete>
               {{template "icon" "FileText"}}
               <div class="file-info">
-                <a class="file-name"></a>
+                <a class="file-name" target="_blank" rel="noopener"></a>
                 <small role="status">等待上传</small>
                 <progress value="0" hidden></progress>
               </div>

@@ -66,13 +66,19 @@ func (a *app) manageTrash(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// ParseForm may populate a partial result even when decoding fails.
+	// Never act on an incomplete or ambiguous confirmation.
+	if err := r.ParseForm(); err != nil || len(r.PostForm["revision"]) != 1 || len(r.PostForm["confirm_slug"]) > 1 {
+		http.Error(w, "无法读取回收站操作，请重新提交。", http.StatusBadRequest)
+		return
+	}
 	id, idErr := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	revision, revErr := strconv.ParseInt(r.PostFormValue("revision"), 10, 64)
+	revision, revErr := strconv.ParseInt(r.PostForm.Get("revision"), 10, 64)
 	if idErr != nil || revErr != nil || id < 1 || revision < 1 {
 		http.Error(w, "文章 ID 或版本无效。", http.StatusBadRequest)
 		return
 	}
-	err := a.changeTrash(r.Context(), id, revision, action, strings.TrimSpace(r.PostFormValue("confirm_slug")))
+	err := a.changeTrash(r.Context(), id, revision, action, strings.TrimSpace(r.PostForm.Get("confirm_slug")))
 	if err != nil {
 		code, known := postError(err)
 		if !known {

@@ -130,6 +130,10 @@
         status.append(login, '后回到此页重试')
       } else if (state.id && (code === 404 || code === 409)) {
         return resetUpload(row, '上传已过期或进度不一致')
+      } else if (state.id && (code === 400 || code === 408)) {
+        // Some proxies return 400 for a truncated request. The file name
+        // and size were already accepted when this upload was created.
+        status.textContent = '分片传输中断，重试可继续上传'
       } else if (code >= 400 && code < 500 && code !== 408 && code !== 429) {
         progress.hidden = true
         status.textContent = code === 413 ? '超过服务器上传限制，请移除文件'

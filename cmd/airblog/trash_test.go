@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,6 +79,13 @@ func TestTrashLifecycleAfterV2Upgrade(t *testing.T) {
 	change("restore", item.Revision, "", 409)
 	change("purge", item.Revision, item.Slug, 409)
 	change("purge", trash[0].Revision, "incorrect", 422)
+	confirmation := url.Values{"revision": {strconv.FormatInt(trash[0].Revision, 10)}, "confirm_slug": {item.Slug}}
+	for _, extra := range []string{"&invalid=%", "&confirm_slug=other", "&revision=0"} {
+		r := httptest.NewRequest(http.MethodPost, postPath+"/purge", strings.NewReader(confirmation.Encode()+extra))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.AddCookie(admin)
+		send(t, h, r, http.StatusBadRequest)
+	}
 	if _, err := a.savePost(ctx, input); !errors.Is(err, errSlugTaken) {
 		t.Fatalf("lost the reserved URL before purge: %v", err)
 	}
@@ -90,6 +98,21 @@ func TestTrashLifecycleAfterV2Upgrade(t *testing.T) {
 		t.Fatalf("missing link to the reserved slug: %+v, %v", problem, err)
 	}
 	get(problem.TrashURL, admin, http.StatusOK)
+	saveFromOldTab := func() saveProblem {
+		t.Helper()
+		form := url.Values{"id": {strconv.FormatInt(item.ID, 10)}, "revision": {strconv.FormatInt(item.Revision, 10)},
+			"title": {"Edited in another tab"}, "slug": {item.Slug}, "markdown": {"Unsaved"}}
+		r := formRequest("/admin/posts/save", form, admin)
+		r.Header.Set("Accept", "application/json")
+		var issue saveProblem
+		if err := json.Unmarshal(send(t, h, r, http.StatusConflict).Body.Bytes(), &issue); err != nil {
+			t.Fatal(err)
+		}
+		return issue
+	}
+	if issue := saveFromOldTab(); issue.Conflict || issue.TrashURL != problem.TrashURL {
+		t.Fatalf("expected a recovery link instead of a missing editor: %+v", issue)
+	}
 
 	// Trashed attachments are still associated, even after unclaimed uploads expire.
 	clock.Add(int64(uploadLifetime / time.Second))
@@ -121,6 +144,9 @@ func TestTrashLifecycleAfterV2Upgrade(t *testing.T) {
 	replacement, err := a.savePost(ctx, input)
 	if err != nil || replacement.ID <= item.ID || replacement.Slug != item.Slug {
 		t.Fatalf("expected the old URL with a fresh ID: %+v, %v", replacement, err)
+	}
+	if issue := saveFromOldTab(); issue.Conflict || issue.TrashURL != "" || !strings.Contains(issue.Message, "不存在") {
+		t.Fatalf("a reused slug must not redirect the old editor to a different post: %+v", issue)
 	}
 	get(public, nil, 404)
 }

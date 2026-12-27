@@ -12,6 +12,10 @@ func TestAgentReceipt(t *testing.T) {
 	a, _ := testApp(t)
 	h := a.routes()
 	cookie := loginTestAdmin(t, h)
+	bad := httptest.NewRequest(http.MethodPost, "/admin/agents", strings.NewReader("name=Writer&permission=write&invalid=%"))
+	bad.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	bad.AddCookie(cookie)
+	send(t, h, bad, http.StatusUnprocessableEntity)
 	for _, id := range []string{"1", "2"} {
 		form := url.Values{"name": {"发布助手"}, "permission": {"write"}}
 		reply := send(t, h, formRequest("/admin/agents", form, cookie), http.StatusCreated)

@@ -18,6 +18,7 @@ import (
 const (
 	maxMarkdown = 512 << 10
 	pageSize    = 30
+	lineBreaks  = "\x00\r\n\v\f\u0085\u2028\u2029"
 )
 
 type post struct {
@@ -79,7 +80,16 @@ func makeSlug(title string) string {
 
 func validSingleLine(value string, limit int) bool {
 	return value != "" && utf8.ValidString(value) && utf8.RuneCountInString(value) <= limit &&
-		!strings.ContainsAny(value, "\x00\r\n\v\f\u0085\u2028\u2029")
+		!strings.ContainsAny(value, lineBreaks)
+}
+
+// Old posts could contain line breaks. A single-line input would silently
+// join words on either side, so supply a readable title for review instead.
+func editableTitle(title string) string {
+	if !strings.ContainsAny(title, lineBreaks) {
+		return title
+	}
+	return strings.Join(strings.Fields(strings.ReplaceAll(title, "\x00", " ")), " ")
 }
 
 func validSlug(slug string) bool {

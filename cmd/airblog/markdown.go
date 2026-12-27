@@ -242,6 +242,9 @@ func parseMarkdown(filename, text string) (postInput, error) {
 			return input, validationError("无法解析 Markdown 文件的 YAML 元数据")
 		}
 		input.Title = strings.TrimSpace(metadata.Title)
+		if metadata.Backup {
+			input.Title = editableTitle(input.Title)
+		}
 		if input.Title != "" && !validSingleLine(input.Title, 150) {
 			return input, validationError("YAML 的 title 需为单行文字，最多 150 个字符")
 		}
@@ -257,9 +260,15 @@ func parseMarkdown(filename, text string) (postInput, error) {
 	if size > maxMarkdown {
 		return input, validationError("Markdown 正文不能超过 512 KiB")
 	}
+	// AirBlog already supplied the title and body separately. Preserve the
+	// original body, including CRLF and a leading heading, even for untitled drafts.
+	if metadata.Backup {
+		input.Markdown = text
+		return input, nil
+	}
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	first, rest, _ := strings.Cut(strings.TrimLeft(text, "\n"), "\n")
-	if heading, ok := strings.CutPrefix(first, "# "); ok && !metadata.Backup {
+	if heading, ok := strings.CutPrefix(first, "# "); ok {
 		heading = strings.TrimSpace(heading)
 		if validSingleLine(heading, 150) && (input.Title == "" || input.Title == heading) {
 			input.Title = heading

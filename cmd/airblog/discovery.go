@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/xml"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -79,7 +80,9 @@ func (a *app) feed(w http.ResponseWriter, r *http.Request) {
 		p.summarize(false)
 		item := rssItem{
 			Title: p.Title, Link: cfg.siteURL + "/posts/" + url.PathEscape(p.Slug),
-			Description: p.Excerpt, PubDate: p.PublishAt.Format(time.RFC1123Z),
+			// RSS readers may render the description as HTML after decoding
+			// the XML. Keep literal tags in code and prose visible as text.
+			Description: html.EscapeString(p.Excerpt), PubDate: p.PublishAt.Format(time.RFC1123Z),
 		}
 		// An opaque GUID survives changes to the article's title and slug.
 		item.GUID.Value = cfg.siteURL + "/#post-" + strconv.FormatInt(p.ID, 10)

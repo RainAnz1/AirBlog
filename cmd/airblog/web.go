@@ -396,11 +396,13 @@ func (a *app) editPost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		data.Title, data.Post = "编辑文章", item
-		data.Form = postInput{ID: item.ID, Revision: item.Revision, Title: item.Title, Slug: item.Slug, Markdown: item.Markdown}
+		data.Form = postInput{ID: item.ID, Revision: item.Revision, Title: editableTitle(item.Title), Slug: item.Slug, Markdown: item.Markdown}
 		if item.Status == "scheduled" {
 			data.Schedule = item.PublishAt.In(a.zone).Format("2006-01-02T15:04")
 		}
-		if r.URL.Query().Get("saved") == "1" {
+		if data.Form.Title != item.Title {
+			data.Notice = "旧版标题已整理为单行，请核对。保存后才会更新原文。"
+		} else if r.URL.Query().Get("saved") == "1" {
 			data.Notice = "文章已保存。"
 		} else if r.URL.Query().Get("restored") == "1" && item.Status == "draft" {
 			data.Notice = "文章已恢复为草稿。请检查内容和附件后再发布。"
@@ -419,6 +421,48 @@ func postError(err error) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+type saveProblem struct {
+	Message  string `json:"error"`
+	Conflict bool   `json:"conflict"`
+	WentLive bool   `json:"wentLive,omitempty"`
+	TrashURL string `json:"trashURL,omitempty"`
+	UploadID string `json:"uploadID,omitempty"`
+}
+
+// Only offer to open the latest version if it still exists in the editor.
+// An old tab can outlive both moving the post to trash and a permanent purge.
+func (a *app) editorProblem(r *http.Request, id int64, cause error) (saveProblem, error) {
+	problem := saveProblem{Message: cause.Error(), WentLive: errors.Is(cause, errWentLive)}
+	var reserved trashedSlug
+	var upload *invalidUploadError
+	var trashSlug string
+	switch {
+	case errors.Is(cause, errPostChanged):
+		var slug string
+		var trashed bool
+		err := a.db.QueryRowContext(r.Context(), "SELECT slug, trashed_at IS NOT NULL FROM posts WHERE id = ?", id).Scan(&slug, &trashed)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			problem.Message = "原文章已不存在。请复制或下载当前文稿，保留未保存的修改。"
+		case err != nil:
+			return problem, err
+		case trashed:
+			problem.Message = "文章已移入回收站。请先保留当前文稿，恢复文章后再合并修改。"
+			trashSlug = slug
+		default:
+			problem.Conflict = true
+		}
+	case errors.As(cause, &reserved):
+		trashSlug = string(reserved)
+	case errors.As(cause, &upload):
+		problem.UploadID = upload.ID
+	}
+	if trashSlug != "" {
+		problem.TrashURL = "/admin/" + querySuffix(url.Values{"status": {"trash"}, "q": {"/posts/" + trashSlug}})
+	}
+	return problem, nil
 }
 
 func (a *app) submitPost(w http.ResponseWriter, r *http.Request) {
@@ -455,19 +499,12 @@ func (a *app) submitPost(w http.ResponseWriter, r *http.Request) {
 			a.internalError(w, err)
 			return
 		}
+		problem, problemErr := a.editorProblem(r, id, err)
+		if problemErr != nil {
+			a.internalError(w, problemErr)
+			return
+		}
 		if jsonReply {
-			problem := map[string]any{"error": err.Error(), "conflict": errors.Is(err, errPostChanged)}
-			if errors.Is(err, errWentLive) {
-				problem["wentLive"] = true
-			}
-			var reserved trashedSlug
-			if errors.As(err, &reserved) {
-				problem["trashURL"] = "/admin/" + querySuffix(url.Values{"status": {"trash"}, "q": {"/posts/" + string(reserved)}})
-			}
-			var invalidUpload *invalidUploadError
-			if errors.As(err, &invalidUpload) {
-				problem["uploadID"] = invalidUpload.ID
-			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(code)
 			_ = json.NewEncoder(w).Encode(problem)
@@ -476,7 +513,7 @@ func (a *app) submitPost(w http.ResponseWriter, r *http.Request) {
 		if id > 0 {
 			item, _ = a.getPost(r.Context(), id)
 		}
-		a.renderEditor(w, r, code, view{Title: "保存文章", Section: "posts", Error: err.Error(), ListQuery: querySuffix(filters),
+		a.renderEditor(w, r, code, view{Title: "保存文章", Section: "posts", Error: problem.Message, ListQuery: querySuffix(filters),
 			Post: item, Form: input, Schedule: schedule, Zone: a.zone.String()})
 		return
 	}
@@ -606,7 +643,11 @@ func (a *app) agentPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) issueAgent(w http.ResponseWriter, r *http.Request) {
-	receipt, err := a.createAgent(r.Context(), r.PostFormValue("name"), r.PostFormValue("permission"))
+	if err := r.ParseForm(); err != nil || len(r.PostForm["name"]) > 1 || len(r.PostForm["permission"]) > 1 {
+		a.renderAgents(w, r, http.StatusUnprocessableEntity, view{Error: "无法读取令牌申请，请核对后重新提交。"})
+		return
+	}
+	receipt, err := a.createAgent(r.Context(), r.PostForm.Get("name"), r.PostForm.Get("permission"))
 	if err != nil {
 		var invalid validationError
 		if errors.As(err, &invalid) {

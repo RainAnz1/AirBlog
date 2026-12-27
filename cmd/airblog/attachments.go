@@ -114,6 +114,10 @@ func (a *app) writeAttachment(w http.ResponseWriter, r *http.Request) {
 	} else if r.ContentLength < 0 {
 		buf, err = io.ReadAll(r.Body)
 	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || os.IsTimeout(err) {
+		http.Error(w, "分片传输中断，请重试。", http.StatusRequestTimeout)
+		return
+	}
 	if err != nil || len(buf) == 0 || len(buf) > chunkSize {
 		http.Error(w, "无法读取文件分片", http.StatusBadRequest)
 		return

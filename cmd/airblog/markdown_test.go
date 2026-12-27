@@ -56,6 +56,7 @@ func TestMarkdownImport(t *testing.T) {
 		{"same heading", "\ufeff---\r\ntitle: 标题\r\nslug: note\r\n---\r\n# 标题\r\n正文", "标题", "note", "正文"},
 		{"different heading", "---\ntitle: Title\n---\n# Part one\nBody", "Title", "", "# Part one\nBody"},
 		{"metadata only", "---\nslug: post\n---", "notes.v2", "post", ""},
+		{"untitled backup", "---\nairblog_draft: true\ntitle: \"\"\n---\n# Heading\r\nBody", "", "", "# Heading\r\nBody"},
 		{"custom field", "---\n# Comment\nauthor: Lin\n---\nBody", "notes.v2", "", "Body"},
 		{"heading between rules", "---\n# 标题\n---\n正文", "notes.v2", "", "---\n# 标题\n---\n正文"},
 		{"text between rules", "---\n摘录\n---\n正文", "notes.v2", "", "---\n摘录\n---\n正文"},
