@@ -16,7 +16,7 @@ func TestPermalinkFollowsCurrentPublicPost(t *testing.T) {
 	h := a.routes()
 	get := func(path string, code int) *httptest.ResponseRecorder {
 		t.Helper()
-		return send(t, h, httptest.NewRequest("GET", path, nil), code)
+		return send(t, h, httptest.NewRequest(http.MethodGet, path, nil), code)
 	}
 	input := postInput{Title: "Private", Slug: "first"}
 	item, err := a.savePost(ctx, input)
@@ -37,7 +37,7 @@ func TestPermalinkFollowsCurrentPublicPost(t *testing.T) {
 	}
 	get("/p/1", 404)
 	clock.Add(60)
-	w := get("/p/1?source=share", 302)
+	w := get("/p/1?source=share", http.StatusFound)
 	if w.Header().Get("Location") != "/posts/first" || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
 		t.Fatalf("unexpected redirect: %v", w.Header())
 	}
@@ -46,7 +46,7 @@ func TestPermalinkFollowsCurrentPublicPost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := get("/p/1", 302).Header().Get("Location")
+	target := get("/p/1", http.StatusFound).Header().Get("Location")
 	if target != "/posts/"+url.PathEscape(item.Slug) {
 		t.Fatalf("stale destination %q", target)
 	}
