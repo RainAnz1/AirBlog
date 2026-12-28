@@ -28,7 +28,8 @@ body { min-height: 100dvh; background: var(--soft); }
   align-items: center;
   gap: .75rem;
 }
-.admin-actions { margin-top: auto; border-top: 1px solid var(--line); padding: .85rem 0 0 .65rem; gap: .15rem; }
+.admin-actions { margin-top: auto; border-top: 1px solid var(--line); padding-top: .85rem; gap: .15rem; }
+.admin-actions .theme { width: 3.5rem; }
 .admin-actions a { margin-right: auto; gap: .35rem; font-size: .9rem; }
 .admin-actions a:hover { color: var(--accent); }
 .admin-shell, .editor-shell { align-self: start; min-width: 0; width: min(100% - 6rem, 70rem); margin: 0 auto; padding: 3rem 0 4rem; }
@@ -199,7 +200,8 @@ input[type=datetime-local] { appearance: none; max-width: 100%; }
 /* Login */
 .login { display: grid; place-items: center; padding: 1rem; }
 .login-shell { width: min(100%, 26rem); overflow: hidden; }
-.login-cover { min-height: 9rem; padding: 1.4rem; background: linear-gradient(135deg, #ffffffcf, transparent 60%), url(/assets/flight.webp) center / cover; }
+.login-cover { display: flex; align-items: flex-start; justify-content: space-between; gap: .75rem; min-height: 9rem; padding: 1.4rem; background: linear-gradient(135deg, #ffffffcf, transparent 60%), url(/assets/flight.webp) center / cover; }
+.login-cover .theme { margin-top: -.25rem; }
 .login-cover .wordmark { color: #112a48; }
 .login-body { padding: 1.75rem; }
 .login-body h1 { font-size: 1.45rem; margin-bottom: 1.4rem; }
@@ -275,7 +277,7 @@ input[type=datetime-local] { appearance: none; max-width: 100%; }
   .page-heading .actions .button { flex: 1; }
   .editor-bar .back-link, .editor-bar .button, .page-heading .button { min-height: 40px; }
   .editor-bar .back-link { padding-inline: .65rem; font-size: .84rem; }
-  .editor-bar .actions .theme, .editor-bar .button .icon { display: none; }
+  .editor-bar .button .icon { display: none; }
   .format { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); width: 100%; }
   .format button { width: 100%; }
   .tools { padding: .5rem .75rem; gap: .5rem; }
@@ -286,10 +288,12 @@ input[type=datetime-local] { appearance: none; max-width: 100%; }
   .filters .button { flex: 1; }
 }
 @media (max-width: 27rem) {
+  .editor-bar .back-link { width: 2.5rem; padding: 0; font-size: 0; gap: 0; }
+  .editor-bar .back-link .icon { font-size: 1rem; }
   .post-records td[data-label]::before { display: block; }
 }
 @media (max-width: 23rem) {
-  .sidebar nav .icon, .actions .button .icon, .editor-bar .back-link .icon { display: none; }
+  .sidebar nav .icon, .actions .button .icon { display: none; }
   .sidebar nav a { font-size: .81rem; }
   .tabs a { padding-inline: .18rem; font-size: .77rem; }
   .page-heading .actions .button, .editor-bar .button { padding-inline: .5rem; }

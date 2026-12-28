@@ -65,3 +65,37 @@ test('archive → articles keeps the lens on the destination during a slow navig
   await page.goBack(navigation)
   assert.equal(await page.locator('.bar nav [aria-current]').getAttribute('href'), '/?archive=1')
 })
+
+test('theme switch persists, supports the keyboard and fits narrow navigation', {
+  timeout: 60000,
+  skip: !base && 'Set AIRBLOG_TEST_URL to a test instance'
+}, async t => {
+  const { chromium } = require('playwright')
+  const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL, timeout: 15000 })
+  t.after(() => browser.close())
+  const page = await browser.newPage({
+    colorScheme: 'light', reducedMotion: 'reduce', viewport: { width: 320, height: 720 }
+  })
+  page.setDefaultTimeout(10000)
+  const toggle = page.locator('.bar button.theme[role=switch]')
+  async function checkTheme(theme) {
+    assert.equal(await toggle.getAttribute('aria-label'), '深色模式')
+    assert.equal(await toggle.getAttribute('aria-checked'), String(theme === 'dark'))
+    assert.equal(await page.locator('html').getAttribute('data-theme'), theme)
+    assert.equal(await page.evaluate(() => localStorage.getItem('airblog-theme')), theme)
+    assert.equal(await toggle.evaluate(node => node.getAnimations({ subtree: true }).length), 0)
+  }
+  await page.goto(new URL('/', base).href)
+  assert.equal(await toggle.getAttribute('aria-checked'), 'false')
+  await toggle.click()
+  await checkTheme('dark')
+  for (const width of [320, 375]) {
+    await page.setViewportSize({ width, height: 720 })
+    await page.reload()
+    await checkTheme('dark')
+    assert.ok(await page.locator('.bar').evaluate(bar => bar.scrollWidth <= bar.clientWidth &&
+      document.documentElement.scrollWidth <= innerWidth), 'navigation overflow at ' + width + 'px')
+  }
+  await toggle.press('Space')
+  await checkTheme('light')
+})

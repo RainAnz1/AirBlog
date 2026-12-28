@@ -8,7 +8,12 @@
     } catch { return value }
   }
   root.classList.add('js')
-  root.dataset.theme = preference('theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+  const systemDark = matchMedia('(prefers-color-scheme: dark)')
+  function preferredTheme() {
+    const saved = preference('theme')
+    return saved === 'light' || saved === 'dark' ? saved : systemDark.matches ? 'dark' : 'light'
+  }
+  root.dataset.theme = preferredTheme()
   root.dataset.layout = preference('layout') === 'grid' ? 'grid' : 'list'
 
   // Keep article URLs shareable. Only restore the public listing's own filters.
@@ -124,14 +129,20 @@
     enhanceArticle()
     const theme = document.querySelector('.theme')
     if (theme) {
-      function updateThemeLabel() {
-        theme.title = root.dataset.theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'
-        theme.setAttribute('aria-label', theme.title)
+      function showTheme(value) {
+        root.dataset.theme = value
+        theme.setAttribute('aria-checked', String(value === 'dark'))
+        theme.title = value === 'dark' ? '切换到浅色模式' : '切换到深色模式'
       }
-      updateThemeLabel()
+      showTheme(root.dataset.theme)
       theme.addEventListener('click', () => {
-        root.dataset.theme = preference('theme', root.dataset.theme === 'dark' ? 'light' : 'dark')
-        updateThemeLabel()
+        const next = root.dataset.theme === 'dark' ? 'light' : 'dark'
+        preference('theme', next)
+        showTheme(next)
+      })
+      systemDark.addEventListener?.('change', () => showTheme(preferredTheme()))
+      window.addEventListener('storage', event => {
+        if (event.key === 'airblog-theme' || event.key === null) showTheme(preferredTheme())
       })
     }
     const layouts = document.querySelectorAll('button[data-layout]')
